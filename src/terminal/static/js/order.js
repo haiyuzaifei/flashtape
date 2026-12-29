@@ -20,7 +20,7 @@ import {
   toast,
   unpackBookPayload,
   withPendingBtn,
-} from "./store.js?v=5.4";
+} from "./store.js?v=5.5";
 
 export function renderHeader() {
   $("headerCoin").textContent = state.coin;
@@ -127,8 +127,8 @@ export function renderHeader() {
   if (liveBanner) {
     if (isLive) {
       liveBanner.textContent = mode === "binance_spot"
-        ? "现货实盘：单日熔断已启用；市价单暂不支持原子附带止损，请成交后在交易所挂 OCO 保护（TWAP 仅 Paper 可用）。"
-        : `实盘模式 (${modeMap[mode] || mode})：TP/SL 将原生下发交易所，单日亏损熔断已启用；自动 1R 推保本与 TWAP 仅 Paper 模拟盘生效。`;
+        ? "现货实盘：单日熔断实时生效；市价单暂不支持原子附带止损，请成交后在交易所挂 OCO 保护（TWAP / SFP反杀 仅 Paper 可用）。"
+        : `实盘模式 (${modeMap[mode] || mode})：市价/保护IOC（及 OKX 限价）将原生下发交易所 TP/SL，单日亏损熔断实时校验；自动 1R 推保本、TWAP 与 SFP反杀 仅 Paper 生效。`;
       liveBanner.classList.remove("hidden");
     } else {
       liveBanner.classList.add("hidden");
@@ -138,7 +138,14 @@ export function renderHeader() {
   if (twapBtn) {
     twapBtn.disabled = isLive;
     twapBtn.title = isLive ? "实盘模式暂不支持自动 TWAP（防止误走模拟盘）" : "本地自动分批拆单（Paper 模拟盘）";
-    if (isLive && state.orderType === "TWAP") setOrderType("MARKET");
+  }
+  const sfpBtn = document.querySelector('#orderTypeRow .ot-btn[data-ot="SFP_FADE"]');
+  if (sfpBtn) {
+    sfpBtn.disabled = isLive;
+    sfpBtn.title = isLive ? "SFP 反杀条件触发单仅支持 Paper 模拟盘（实盘已禁用以防误按市价立即成交）" : "冲高/杀跌衰竭突破颈线才触发反杀（Paper 模拟盘）";
+  }
+  if (isLive && (state.orderType === "TWAP" || state.orderType === "SFP_FADE")) {
+    setOrderType("MARKET");
   }
   updateOrderEstimates();
 }
@@ -677,6 +684,7 @@ export function renderAccount(acct) {
             renderAccount(r.account);
             refreshReview();
             toast(`${coin} 已一键反手`, "ok");
+            if (r.tpsl_warning) toast(r.tpsl_warning, "warn");
           } catch (e) { toast(e.message, "err"); }
         } else if (pact === "close") {
           try {
@@ -684,6 +692,7 @@ export function renderAccount(acct) {
             renderAccount(r.account);
             refreshReview();
             toast(`${coin} 已全平，盈亏 ${fmtUsd(r.realized_pnl || 0, true)}`, "ok");
+            if (r.tpsl_warning) toast(r.tpsl_warning, "warn");
           } catch (e) { toast(e.message, "err"); }
         }
       };
@@ -823,9 +832,9 @@ export async function quickTacticalOrder(coin, side, orderType, amountUsd, newsI
     renderAccount(res.account);
     refreshReview();
     playChime(side === "BUY" ? 1040 : 540, 0.14);
-    const actionMsg = res.order
-      ? `战术挂单已布设：${coin} ${orderType} @ $${fmtPrice(res.order.limit_price)}`
-      : `战术成交：${coin} ${orderType} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amountUsd)}`;
+    const actionMsg = (res.order || res.is_resting)
+      ? `战术挂单已布设（等待成交）：${coin} ${orderType}${res.order?.limit_price ? ` @ $${fmtPrice(res.order.limit_price)}` : ""}`
+      : `战术委托已执行：${coin} ${orderType} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amountUsd)}`;
     toast(actionMsg, "ok");
     if (res.tpsl_warning) toast(res.tpsl_warning, "warn");
     if (coin !== state.coin) switchMarket(state.venue, coin, state.interval);
@@ -926,8 +935,12 @@ export async function submitOrder(side, triggerBtn = null) {
     renderAccount(res.account);
     refreshReview();
     playChime(side === "BUY" ? 980 : 520, 0.14);
-    const isPending = Boolean(res.order);
-    toast(`${isPending ? `挂单已布设 (@ $${fmtPrice(res.order.limit_price)})` : "成交"}：${state.coin} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amt)}`, "ok");
+    const isPending = Boolean(res.order || res.is_resting);
+    const limitLbl = res.order?.limit_price ? ` (@ $${fmtPrice(res.order.limit_price)})` : (payload.limit_price ? ` (@ $${fmtPrice(payload.limit_price)})` : "");
+    const statusText = isPending
+      ? `限价单已挂出等待成交${limitLbl}`
+      : (state.settings.trade_mode === "paper" || res.order_status === "FILLED" ? "已成交" : "委托已提交");
+    toast(`${statusText}：${state.coin} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amt)}`, "ok");
     if (res.tpsl_warning) toast(res.tpsl_warning, "warn");
   } catch (e) {
     toast(`下单失败：${e.message}`, "err");

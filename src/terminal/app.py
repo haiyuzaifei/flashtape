@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import time
 from collections import deque
 from contextlib import asynccontextmanager
@@ -278,6 +279,52 @@ def _extract_client_ip(request: Request) -> str:
     return (request.client.host if request.client else "") or "local"
 
 
+_LOCAL_ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+
+
+def _extract_hostname(host_header: str) -> str:
+    raw = str(host_header or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end] if end > 1 else ""
+    return raw.split(":", 1)[0].strip()
+
+
+def _is_single_host_allowed(hostname: str, auth_enabled: bool) -> bool:
+    if not hostname:
+        return False
+    if hostname in _LOCAL_ALLOWED_HOSTS:
+        return True
+    extra_raw = os.environ.get("FLASHTAPE_ALLOWED_HOSTS", "").strip()
+    if extra_raw:
+        for item in extra_raw.split(","):
+            rule = item.strip().lower()
+            if not rule:
+                continue
+            if rule.startswith(".") and (hostname.endswith(rule) or hostname == rule[1:]):
+                return True
+            if hostname == rule:
+                return True
+    if auth_enabled and hostname.endswith(".trycloudflare.com") and len(hostname) > len(".trycloudflare.com"):
+        return True
+    return False
+
+
+def _is_allowed_host_headers(headers: Any, auth_enabled: bool) -> bool:
+    """Host 白名单防御 DNS Rebinding：恶意域名解析到 127.0.0.1 即使 Origin==Host 也会被立刻拦截。"""
+    host_name = _extract_hostname(str(headers.get("host") or ""))
+    if not _is_single_host_allowed(host_name, auth_enabled=auth_enabled):
+        return False
+    xf_raw = str(headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if xf_raw:
+        xf_name = _extract_hostname(xf_raw)
+        if not _is_single_host_allowed(xf_name, auth_enabled=auth_enabled):
+            return False
+    return True
+
+
 def _is_same_origin_headers(headers: Any) -> bool:
     """严格同源校验（防恶意网页跨站访问本机 127.0.0.1 API / WebSocket 导致 CSRF / CSWSH）。"""
     sec_fetch = str(headers.get("sec-fetch-site") or "").strip().lower()
@@ -302,6 +349,33 @@ def _is_same_origin_headers(headers: Any) -> bool:
     if not allowed_hosts:
         return False
     return origin_host in allowed_hosts
+
+
+def _authenticate_request(
+    settings: SettingsStore,
+    login_limiter: "_LoginRateLimiter",
+    client_ip: str,
+    cookie_val: str | None,
+    header_pw: str | None = None,
+) -> tuple[bool, int, str, int]:
+    """统一鉴权与防爆破校验：Cookie 签名与 X-Terminal-Password 请求头共享同一套 IP 限流锁，彻底封堵请求头猜密码。"""
+    expected_pw = settings.effective_password()
+    if not expected_pw:
+        return True, 200, "", 0
+    if cookie_val and hmac.compare_digest(cookie_val.strip(), _make_session_token(settings)):
+        return True, 200, "", 0
+    if header_pw is not None and header_pw.strip():
+        retry_after = login_limiter.check_blocked(client_ip)
+        if retry_after > 0:
+            return False, 429, f"密码连续错误次数过多，已触发防爆破锁定，请 {retry_after} 秒后再试", retry_after
+        if hmac.compare_digest(header_pw.strip(), expected_pw):
+            login_limiter.reset(client_ip)
+            return True, 200, "", 0
+        locked_sec = login_limiter.record_failure(client_ip)
+        if locked_sec > 0:
+            return False, 429, f"密码错误且已达尝试上限，已锁定 {locked_sec} 秒", locked_sec
+        return False, 401, "密码错误", 0
+    return False, 401, "请输入访问密码解锁终端", 0
 
 
 class _LoginRateLimiter:
@@ -456,16 +530,27 @@ def create_app(
     app.state.executor = executor
     app.state.login_limiter = login_limiter
 
-    # 全局同源防 CSRF 中间件 + API 密码锁 + 智能强缓存头
+    # 全局防 DNS Rebinding (Host 白名单) + 同源防 CSRF + 统一防爆破密码锁中间件 + 智能强缓存头
     @app.middleware("http")
     async def auth_and_cache_middleware(request: Request, call_next: Any) -> Response:
+        auth_enabled = bool(settings.effective_password())
+        if not _is_allowed_host_headers(request.headers, auth_enabled=auth_enabled):
+            return JSONResponse(status_code=403, content={"detail": "已拦截非白名单 Host 请求（防 DNS Rebinding）"})
         path = request.url.path
         if path.startswith("/api/"):
             if not _is_same_origin_headers(request.headers):
                 return JSONResponse(status_code=403, content={"detail": "已拦截跨站请求（Origin / Sec-Fetch-Site 同源校验未通过）"})
             if not path.startswith("/api/auth/"):
-                if not _is_authenticated(settings, request.cookies.get(SESSION_COOKIE_NAME), request.headers.get("X-Terminal-Password")):
-                    return JSONResponse(status_code=401, content={"detail": "请输入访问密码解锁终端"})
+                ok, status_code, detail, retry_after = _authenticate_request(
+                    settings,
+                    login_limiter,
+                    _extract_client_ip(request),
+                    request.cookies.get(SESSION_COOKIE_NAME),
+                    request.headers.get("X-Terminal-Password"),
+                )
+                if not ok:
+                    hdrs = {"Retry-After": str(retry_after)} if retry_after > 0 else None
+                    return JSONResponse(status_code=status_code, content={"detail": detail}, headers=hdrs)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -497,8 +582,16 @@ def create_app(
     @app.get("/api/auth/status")
     async def api_auth_status(request: Request) -> dict[str, Any]:
         required = bool(settings.effective_password())
-        authed = _is_authenticated(settings, request.cookies.get(SESSION_COOKIE_NAME), request.headers.get("X-Terminal-Password"))
-        return {"auth_required": required, "authenticated": authed}
+        ok, status_code, detail, retry_after = _authenticate_request(
+            settings,
+            login_limiter,
+            _extract_client_ip(request),
+            request.cookies.get(SESSION_COOKIE_NAME),
+            request.headers.get("X-Terminal-Password"),
+        )
+        if status_code == 429:
+            raise HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(retry_after)})
+        return {"auth_required": required, "authenticated": ok}
 
     @app.post("/api/auth/login")
     async def api_auth_login(req: LoginReq, request: Request, response: Response) -> dict[str, Any]:
@@ -967,11 +1060,28 @@ def create_app(
 
     @app.websocket("/ws/stream")
     async def ws_stream(ws: WebSocket) -> None:
+        auth_enabled = bool(settings.effective_password())
+        if not _is_allowed_host_headers(ws.headers, auth_enabled=auth_enabled):
+            await ws.close(code=4403)
+            return
         if not _is_same_origin_headers(ws.headers):
             await ws.close(code=4403)
             return
-        if not _is_authenticated(settings, ws.cookies.get(SESSION_COOKIE_NAME), ws.headers.get("X-Terminal-Password")):
-            await ws.close(code=4401)
+        ws_ip = (
+            (ws.headers.get("cf-connecting-ip") or "").strip()
+            or (ws.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            or (ws.client.host if ws.client else "")
+            or "local"
+        )
+        ok, status_code, _, _ = _authenticate_request(
+            settings,
+            login_limiter,
+            ws_ip,
+            ws.cookies.get(SESSION_COOKIE_NAME),
+            ws.headers.get("X-Terminal-Password"),
+        )
+        if not ok:
+            await ws.close(code=4429 if status_code == 429 else 4401)
             return
         await hub.connect(ws)
         try:

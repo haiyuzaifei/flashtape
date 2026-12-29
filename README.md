@@ -98,16 +98,20 @@ PYTHONPATH=. pytest -v
 ## 隐私、实盘边界与安全防护
 
 ### 实盘执行能力边界（透明约定）
-- **原生交易所 TP/SL**：OKX V5（`attachAlgoOrds` 原子附带）、Hyperliquid（原生 `reduce_only` 触发止损/止盈单）、Binance 永续（`STOP_MARKET` / `TAKE_PROFIT_MARKET` `reduceOnly`）在实盘开仓时均会直接下发交易所保护单；Binance 现货暂不支持原子附带止损，成交后会显式提示前往交易所挂 OCO 保护。
-- **精度与拒单严检**：OKX 全程使用 `Decimal` 按 `lotSz`/`minSz` 向下量化，原生支持小数张（严禁把不足 1 张凑整放大成 1 张）；Hyperliquid 与 OKX 子回执严格校验 `statuses[].error` / `sCode`，拒单绝不误报成交。
-- **单日亏损熔断锁**：Paper 模拟盘与全部实盘模式均生效（UTC 日内净值锚点，触达回撤阈值即拦截开新仓、永不拦截 `reduce_only` 平仓）。
-- **Paper 专用功能**：自动 1R 推保本/追踪止盈与本地自动 TWAP 拆单仅在 `Paper` 模拟盘生效；实盘模式下后台和界面均已禁用本地 TWAP 以防误走模拟盘。
+- **原生交易所 TP/SL 与自动撤旧保护单**：
+  - **OKX V5**：通过 `attachAlgoOrds` 原子附带（市价与限价单均原生绑定主单，成交后激活、平仓自动失效）；
+  - **Hyperliquid**：市价/保护 IOC 主单成交后挂原生 `reduce_only` 触发止损/止盈单；全平/反手时自动撤销遗留保护单；限价单未成交时不预发必然被拒的独立止损单并显式提示；
+  - **Binance 永续**：遵循 2025-12-09 币安接口变更，止损/止盈单走 **`POST /fapi/v1/algoOrder`**（`algoType=CONDITIONAL` + `triggerPrice`），全平/反手时自动调 `DELETE /fapi/v1/algoOpenOrders` 与 `DELETE /fapi/v1/allOpenOrders` 清理遗留保护单；限价单未成交时不预发独立止损单；
+  - **Binance 现货**：不支持原子附带止损，成交后显式提示前往交易所挂 OCO 保护。
+- **精度、拒单与订单类型白名单**：OKX 全程使用 `Decimal` 按 `lotSz`/`minSz` 向下量化，原生支持小数张（严禁把不足 1 张凑整放大成 1 张）；Hyperliquid 与 OKX 子回执严格校验 `statuses[].error` / `sCode`，拒单绝不误报成交；实盘限价单返回 `is_resting=True` 并明确显示「限价单已挂出等待成交」；实盘严格白名单放行 `MARKET`/`LIMIT`/`PROTECTED_IOC`/`PULLBACK_MAKER`，强硬拦截 `SFP_FADE` 等 Paper 条件单防止误按市价立即成交。
+- **实盘单日亏损熔断锁（Fail-Closed + 磁盘持久化）**：日内 UTC 锚点持久化至 `data/live_risk_state.json`（重启不重算）；每次实盘开新仓及「一键反手」前均强制拉取交易所实时净值（不依赖过期缓存），网络异常读不到余额时严格 Fail-Closed 拦截开新仓、永不拦截 `reduce_only` 平仓；后台循环定时同步实盘净值。
+- **Paper 专用功能**：自动 1R 推保本/追踪止盈、本地自动 TWAP 拆单与「SFP 反杀」仅在 `Paper` 模拟盘生效，实盘前后端均已强禁用。
 
 ### 安全与密钥零静默原则
-- **同源防 CSRF / CSWSH 校验**：所有 `/api/*` 与 `/ws/stream` 请求强制校验 `Origin` 与 `Sec-Fetch-Site`，拦截恶意跨站网页从浏览器访问本机服务（返回 `403` / `4403`），并附加 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。
-- **登录防爆破与安全 Cookie**：`/api/auth/login` 内置按源 IP 滑动窗口限流（5 分钟连错 5 次锁定 300 秒，返回 `429 Retry-After`）；会话 Cookie 强制 `HttpOnly`、`SameSite=Strict`，HTTPS 下自动开启 `Secure`。
-- **绝不静默读取本机 `~/.env`**：启动与部署脚本默认绝不读取或上传 `~/.env` 中的 `GEMINI_API_KEY`（避免在未授权情况下消耗个人 AI 额度）；如需 AI 研判请在 Web「设置」页手动填写（或显式设置 `FLASHTAPE_ENABLE_ENV_LLM=1`）。
-- **精确锁版本依赖**：`requirements-terminal.txt` 与 `requirements.txt` 已锁定经验证的精确依赖版本。
+- **Host 白名单防 DNS Rebinding + 同源防 CSRF / CSWSH**：全部路由强制校验 Host 白名单（默认仅放行本机回环 `127.0.0.1`/`localhost`/`::1` 及 `FLASHTAPE_ALLOWED_HOSTS`；仅开启密码锁后额外允许 `*.trycloudflare.com`），即使攻击者把恶意域名解析到 `127.0.0.1` 使 `Origin == Host` 也会被立刻 `403`/`4403` 拦截；`/api/*` 与 `/ws/stream` 同时强检 `Origin` / `Sec-Fetch-Site`。
+- **全通道统一防爆破与安全 Cookie**：`/api/auth/login`、`/api/auth/status`、`/ws/stream` 及 **`X-Terminal-Password` 请求头** 共享同一套按源 IP 的滑动窗口限流锁（5 分钟连错 5 次锁定 300 秒，返回 `429 Retry-After`）；密码环境变量同时支持 `FLASHTAPE_AUTH_PASSWORD`（推荐）与 `TERMINAL_PASSWORD`；会话 Cookie 强制 `HttpOnly`、`SameSite=Strict`，HTTPS 自动 `Secure`。
+- **绝不静默读取本机 `~/.env`**：启动与部署脚本默认绝不读取或上传 `~/.env` 中的 `GEMINI_API_KEY`（仅显式设 `FLASHTAPE_ENABLE_ENV_LLM=1` 或在 Web 设置页主动填写才启用）。
+- **全量精确锁版本依赖**：`requirements-terminal.txt` 锁定直接依赖，`requirements-terminal.lock` 锁定全部 39 个直接 + 间接传递依赖（支持 `pip install -r requirements-terminal.lock` 100% 确定性复现）。
 - **密钥零托管**：本仓库不包含任何个人 API Key、钱包私钥、交易所凭证、浏览器 Cookie 或服务器 IP；运行时密钥仅保存在本地 `data/terminal_secrets.json`（权限 `0600`），默认被 `.gitignore` 严格忽略。实盘接入时 Hyperliquid 请使用**无提币权限的 Agent Wallet**，Binance / OKX 请关闭提币并绑定 IP 白名单。
 
 ## 风险免责声明

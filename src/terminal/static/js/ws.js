@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — WebSocket 实时流、rAF 合帧调度与紧凑盘口帧解包 */
 
-import { $, fmtPrice, fmtUsd, hooks, normalizeCoin, showAuthOverlay, state, toast, unpackBookPayload } from "./store.js?v=5.4";
+import { $, fmtPrice, fmtUsd, hooks, normalizeCoin, showAuthOverlay, state, toast, unpackBookPayload } from "./store.js?v=5.5";
 
 export function connectWS() {
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) return;

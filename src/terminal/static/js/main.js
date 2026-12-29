@@ -15,7 +15,7 @@ import {
   toast,
   unpackBookPayload,
   updateMacroClock,
-} from "./store.js?v=5.4";
+} from "./store.js?v=5.5";
 import {
   applyChartTheme,
   getChartInstance,
@@ -27,13 +27,13 @@ import {
   renderVpLines,
   resizeChart,
   updateLiveCandleWithMid,
-} from "./chart.js?v=5.4";
+} from "./chart.js?v=5.5";
 import {
   releaseTapeFreeze,
   renderNewsFeed,
   syncExcludePolyUI,
   updateTapeFreezeBar,
-} from "./tape.js?v=5.4";
+} from "./tape.js?v=5.5";
 import {
   checkAlertRule,
   pollCandlesLight,
@@ -57,7 +57,7 @@ import {
   switchMarket,
   updateAgentContextLabel,
   updateOrderEstimates,
-} from "./order.js?v=5.4";
+} from "./order.js?v=5.5";
 import {
   bindLayoutAndPalette,
   bindThemeWorkshop,
@@ -65,8 +65,8 @@ import {
   openSettingsModal,
   switchRightTab,
   syncMobileNav,
-} from "./layout.js?v=5.4";
-import { connectWS } from "./ws.js?v=5.4";
+} from "./layout.js?v=5.5";
+import { connectWS } from "./ws.js?v=5.5";
 
 Object.assign(hooks, {
   renderNewsFeed,

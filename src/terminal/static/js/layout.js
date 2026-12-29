@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — 全模块化自由拖拽换位、四向无极缩放、三态布局、⌘K 指令面板与设置弹窗 */
 
-import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.4";
+import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.5";
 
 const THEME_STORAGE_KEY = "ft_theme_v1";
 const THEME_PRESET_META = {

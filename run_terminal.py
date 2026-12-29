@@ -25,7 +25,7 @@ def main() -> None:
             if not SettingsStore().effective_password():
                 print(
                     "[SECURITY WARNING] 正在监听非本机网卡 (%s) 且未配置访问密码！"
-                    "建议立即通过环境变量 FLASHTAPE_AUTH_PASSWORD 或 Web 设置页开启密码锁，或仅监听 127.0.0.1。"
+                    "建议立即通过环境变量 FLASHTAPE_AUTH_PASSWORD（或 TERMINAL_PASSWORD）或 Web 设置页开启密码锁，或仅监听 127.0.0.1。"
                     % args.host
                 )
         except Exception:

@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — Lightweight Charts K线画布、筹码结构与新闻/大单打点 */
 
-import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, safeUrl, state } from "./store.js?v=5.4";
+import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, safeUrl, state } from "./store.js?v=5.5";
 
 let chart = null;
 let candleSeries = null;
