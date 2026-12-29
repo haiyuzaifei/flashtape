@@ -1,6 +1,6 @@
-/* FlashTape V5 ES Module — Lightweight Charts K线画布、筹码结构、V4结构线与新闻/大单打点 */
+/* FlashTape V5 ES Module — Lightweight Charts K线画布、筹码结构与新闻/大单打点 */
 
-import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, safeUrl, state } from "./store.js?v=5.3";
+import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, safeUrl, state } from "./store.js?v=5.4";
 
 let chart = null;
 let candleSeries = null;
@@ -9,6 +9,84 @@ let ema50Series = null;
 let ema200Series = null;
 let activePosLines = [];
 let activeVpLines = [];
+
+function readCssVar(name, fallback) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function hexOrColorWithAlpha(color, alpha, fallback) {
+  const c = String(color || "").trim();
+  const m = c.match(/^#([0-9a-f]{6})$/i);
+  if (m) {
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+  const m3 = c.match(/^#([0-9a-f]{3})$/i);
+  if (m3) {
+    const r = parseInt(m3[1][0] + m3[1][0], 16);
+    const g = parseInt(m3[1][1] + m3[1][1], 16);
+    const b = parseInt(m3[1][2] + m3[1][2], 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  return fallback;
+}
+
+function readChartPalette() {
+  const up = readCssVar("--green", "#10b981");
+  const down = readCssVar("--red", "#f43f5e");
+  const accent = readCssVar("--accent", "#f59e0b");
+  const cyan = readCssVar("--cyan", "#22d3ee");
+  return {
+    bg: readCssVar("--chart-bg", readCssVar("--panel", "#0e1014")),
+    text: readCssVar("--chart-text", readCssVar("--text-dim", "#949ba8")),
+    grid: readCssVar("--chart-grid", "rgba(32, 37, 48, 0.55)"),
+    border: readCssVar("--chart-border", readCssVar("--border", "#202530")),
+    up,
+    down,
+    upVol: hexOrColorWithAlpha(up, 0.28, "rgba(16,185,129,0.28)"),
+    downVol: hexOrColorWithAlpha(down, 0.28, "rgba(244,63,94,0.28)"),
+    accent,
+    cyan,
+  };
+}
+
+export function applyChartTheme() {
+  if (!chart || !candleSeries) return;
+  const p = readChartPalette();
+  chart.applyOptions({
+    layout: { background: { color: p.bg }, textColor: p.text, fontSize: 11 },
+    grid: { vertLines: { color: p.grid }, horzLines: { color: p.grid } },
+    rightPriceScale: { borderColor: p.border },
+    timeScale: { borderColor: p.border },
+  });
+  candleSeries.applyOptions({
+    upColor: p.up,
+    downColor: p.down,
+    borderUpColor: p.up,
+    borderDownColor: p.down,
+    wickUpColor: p.up,
+    wickDownColor: p.down,
+  });
+  if (ema50Series) ema50Series.applyOptions({ color: p.accent });
+  if (ema200Series) ema200Series.applyOptions({ color: p.cyan });
+  if (state.candles && state.candles.length) {
+    const candles = sanitizeAscending(state.candles);
+    if (volumeSeries) {
+      volumeSeries.setData(candles.map((c) => ({
+        time: Number(c.time),
+        value: Number(c.volume || 0),
+        color: Number(c.close) >= Number(c.open) ? p.upVol : p.downVol,
+      })));
+    }
+    renderChartMarkers(candles);
+    renderPositionLines();
+  }
+}
 
 export function getChartInstance() {
   return chart;
@@ -24,22 +102,23 @@ export function resizeChart() {
 export function initChart() {
   const container = $("tvChart");
   if (!container || !window.LightweightCharts || chart) return;
+  const p = readChartPalette();
 
   chart = window.LightweightCharts.createChart(container, {
-    layout: { background: { color: "#0e1014" }, textColor: "#949ba8", fontSize: 11 },
-    grid: { vertLines: { color: "rgba(32, 37, 48, 0.55)" }, horzLines: { color: "rgba(32, 37, 48, 0.55)" } },
+    layout: { background: { color: p.bg }, textColor: p.text, fontSize: 11 },
+    grid: { vertLines: { color: p.grid }, horzLines: { color: p.grid } },
     crosshair: { mode: window.LightweightCharts.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: "#202530" },
-    timeScale: { borderColor: "#202530", timeVisible: true, secondsVisible: false, rightOffset: 5 },
+    rightPriceScale: { borderColor: p.border },
+    timeScale: { borderColor: p.border, timeVisible: true, secondsVisible: false, rightOffset: 5 },
   });
 
   candleSeries = chart.addCandlestickSeries({
-    upColor: "#10b981",
-    downColor: "#f43f5e",
-    borderUpColor: "#10b981",
-    borderDownColor: "#f43f5e",
-    wickUpColor: "#10b981",
-    wickDownColor: "#f43f5e",
+    upColor: p.up,
+    downColor: p.down,
+    borderUpColor: p.up,
+    borderDownColor: p.down,
+    wickUpColor: p.up,
+    wickDownColor: p.down,
   });
 
   volumeSeries = chart.addHistogramSeries({
@@ -48,8 +127,8 @@ export function initChart() {
   });
   volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
-  ema50Series = chart.addLineSeries({ color: "#f59e0b", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
-  ema200Series = chart.addLineSeries({ color: "#22d3ee", lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+  ema50Series = chart.addLineSeries({ color: p.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+  ema200Series = chart.addLineSeries({ color: p.cyan, lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
 
   chart.subscribeClick((param) => {
     if (!param || !param.time) return;
@@ -152,10 +231,11 @@ export function renderChartMarkers(candlesInput) {
       const top = grp[0];
       const isBull = top.sentiment === "BULLISH";
       const isBear = top.sentiment === "BEARISH";
+      const pal = readChartPalette();
       markers.push({
         time: st,
         position: isBear ? "aboveBar" : "belowBar",
-        color: isBull ? "#10b981" : isBear ? "#f43f5e" : "#f59e0b",
+        color: isBull ? pal.up : isBear ? pal.down : pal.accent,
         shape: isBull ? "arrowUp" : isBear ? "arrowDown" : "circle",
         text: grp.length > 1 ? `${top.score}·${grp.length}` : `${top.score}`,
       });
@@ -215,9 +295,10 @@ export function renderPositionLines() {
       price: Number(price), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title,
     }));
   };
-  add(pos.entry_price, "#f59e0b", 2, `开仓 ${pos.side === "LONG" ? "多" : "空"}`);
-  add(pos.tp_price, "#10b981", 0, "止盈 TP");
-  add(pos.sl_price, "#f43f5e", 0, pos.breakeven_locked ? "保本/追踪 SL" : "止损 SL");
+  const pal = readChartPalette();
+  add(pos.entry_price, pal.accent, 2, `开仓 ${pos.side === "LONG" ? "多" : "空"}`);
+  add(pos.tp_price, pal.up, 0, "止盈 TP");
+  add(pos.sl_price, pal.down, 0, pos.breakeven_locked ? "保本/追踪 SL" : "止损 SL");
 }
 
 export function renderChartData(fit = false) {
@@ -233,12 +314,13 @@ export function renderChartData(fit = false) {
     return;
   }
 
+  const pal = readChartPalette();
   candleSeries.setData(candles.map((c) => ({
     time: Number(c.time), open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
   })));
   volumeSeries.setData(candles.map((c) => ({
     time: Number(c.time), value: Number(c.volume || 0),
-    color: Number(c.close) >= Number(c.open) ? "rgba(16,185,129,0.28)" : "rgba(244,63,94,0.28)",
+    color: Number(c.close) >= Number(c.open) ? pal.upVol : pal.downVol,
   })));
   const showEma = $("toggleEma")?.checked;
   ema50Series.setData(showEma ? sanitizeAscending(state.ema50).map((p) => ({ time: Number(p.time), value: Number(p.value) })) : []);

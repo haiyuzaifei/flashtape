@@ -1,15 +1,15 @@
 /* FlashTape V5 Service Worker (Local-First 0ms 静态瞬开 · 原生 ES Modules 预缓存) */
-const CACHE_NAME = "flashtape-v5-static-5.3";
+const CACHE_NAME = "flashtape-v5-static-5.4";
 const PRECACHE_URLS = [
-  "/static/styles.css?v=5.3",
-  "/static/app.js?v=5.3",
-  "/static/js/main.js?v=5.3",
-  "/static/js/store.js?v=5.3",
-  "/static/js/ws.js?v=5.3",
-  "/static/js/chart.js?v=5.3",
-  "/static/js/tape.js?v=5.3",
-  "/static/js/order.js?v=5.3",
-  "/static/js/layout.js?v=5.3",
+  "/static/styles.css?v=5.4",
+  "/static/app.js?v=5.4",
+  "/static/js/main.js?v=5.4",
+  "/static/js/store.js?v=5.4",
+  "/static/js/ws.js?v=5.4",
+  "/static/js/chart.js?v=5.4",
+  "/static/js/tape.js?v=5.4",
+  "/static/js/order.js?v=5.4",
+  "/static/js/layout.js?v=5.4",
   "/static/vendor/lightweight-charts.standalone.production.js",
 ];
 

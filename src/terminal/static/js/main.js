@@ -15,8 +15,9 @@ import {
   toast,
   unpackBookPayload,
   updateMacroClock,
-} from "./store.js?v=5.3";
+} from "./store.js?v=5.4";
 import {
+  applyChartTheme,
   getChartInstance,
   initChart,
   renderBasisPill,
@@ -26,13 +27,13 @@ import {
   renderVpLines,
   resizeChart,
   updateLiveCandleWithMid,
-} from "./chart.js?v=5.3";
+} from "./chart.js?v=5.4";
 import {
   releaseTapeFreeze,
   renderNewsFeed,
   syncExcludePolyUI,
   updateTapeFreezeBar,
-} from "./tape.js?v=5.3";
+} from "./tape.js?v=5.4";
 import {
   checkAlertRule,
   pollCandlesLight,
@@ -56,15 +57,16 @@ import {
   switchMarket,
   updateAgentContextLabel,
   updateOrderEstimates,
-} from "./order.js?v=5.3";
+} from "./order.js?v=5.4";
 import {
   bindLayoutAndPalette,
+  bindThemeWorkshop,
   openCmdPalette,
   openSettingsModal,
   switchRightTab,
   syncMobileNav,
-} from "./layout.js?v=5.3";
-import { connectWS } from "./ws.js?v=5.3";
+} from "./layout.js?v=5.4";
+import { connectWS } from "./ws.js?v=5.4";
 
 Object.assign(hooks, {
   renderNewsFeed,
@@ -75,6 +77,7 @@ Object.assign(hooks, {
   renderBasisPill,
   updateLiveCandleWithMid,
   resizeChart,
+  applyChartTheme,
   renderHeader,
   renderPresets,
   renderOrderbook,
@@ -245,7 +248,7 @@ async function bindEvents() {
       syncMobileNav(mp);
       if (mp === "order") switchRightTab("order");
       if (mp === "agent") switchRightTab("agent");
-      if (mp === "chart" && chart) requestAnimationFrame(() => chart.timeScale().fitContent());
+      if (mp === "chart" && getChartInstance()) requestAnimationFrame(() => getChartInstance()?.timeScale().fitContent());
     };
   });
 
@@ -438,6 +441,7 @@ async function bindEvents() {
     } catch (e) { toast(e.message, "err"); }
   };
 
+  bindThemeWorkshop();
   bindLayoutAndPalette();
   if ($("tapeFreezeBar")) {
     $("tapeFreezeBar").onclick = () => {
@@ -461,6 +465,7 @@ async function bindEvents() {
     }
     if (key === "Escape") {
       $("cmdPaletteModal")?.classList.add("hidden");
+      $("themeModal")?.classList.add("hidden");
       $("symbolDropdown")?.classList.add("hidden");
       $("hotkeyModal")?.classList.add("hidden");
       $("markerPopover")?.classList.add("hidden");

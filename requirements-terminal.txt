@@ -1,8 +1,9 @@
 # Lightweight pure-async FlashTape Local V2 terminal dependencies (zero pandas/numpy, < 95MB RAM)
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-pydantic>=2.9.0
-httpx>=0.27.0
-websockets>=13.0
-hyperliquid-python-sdk>=0.10.0
-eth-account>=0.13.0
+# Verified pinned versions for reproducible & auditable installs
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+httpx==0.29.0
+websockets==17.4
+hyperliquid-python-sdk==0.24.1
+eth-account==0.13.7

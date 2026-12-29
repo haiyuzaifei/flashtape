@@ -14,7 +14,7 @@ import {
   state,
   toast,
   withPendingBtn,
-} from "./store.js?v=5.3";
+} from "./store.js?v=5.4";
 
 function resolveVenueForTicker(coin) {
   const sym = String(coin || "").toUpperCase().replace(/^XYZ:/, "");

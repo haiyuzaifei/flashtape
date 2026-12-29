@@ -18,6 +18,19 @@ def main() -> None:
     parser.add_argument("--reload", action="store_true", help="开发热重载模式")
     args = parser.parse_args()
 
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        try:
+            from src.terminal.execution_engine import SettingsStore
+
+            if not SettingsStore().effective_password():
+                print(
+                    "[SECURITY WARNING] 正在监听非本机网卡 (%s) 且未配置访问密码！"
+                    "建议立即通过环境变量 FLASHTAPE_AUTH_PASSWORD 或 Web 设置页开启密码锁，或仅监听 127.0.0.1。"
+                    % args.host
+                )
+        except Exception:
+            pass
+
     print(f"[FlashTape] 本地新闻打板终端启动中 -> http://{args.host}:{args.port}/trade")
     uvicorn.run(
         "src.terminal.app:app",

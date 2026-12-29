@@ -8,9 +8,11 @@ import hmac
 import json
 import logging
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
@@ -259,6 +261,96 @@ def _is_authenticated(settings: SettingsStore, cookie_val: str | None, header_pw
     return False
 
 
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    xfp = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return xfp == "https"
+
+
+def _extract_client_ip(request: Request) -> str:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    return (request.client.host if request.client else "") or "local"
+
+
+def _is_same_origin_headers(headers: Any) -> bool:
+    """严格同源校验（防恶意网页跨站访问本机 127.0.0.1 API / WebSocket 导致 CSRF / CSWSH）。"""
+    sec_fetch = str(headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch == "cross-site":
+        return False
+    origin = str(headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    parsed = urlparse(origin)
+    origin_host = (parsed.netloc or "").strip().lower()
+    if not origin_host:
+        return False
+    allowed_hosts: set[str] = set()
+    host_hdr = str(headers.get("host") or "").strip().lower()
+    if host_hdr:
+        allowed_hosts.add(host_hdr)
+    xf_host = str(headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+    if xf_host:
+        allowed_hosts.add(xf_host)
+    if not allowed_hosts:
+        return False
+    return origin_host in allowed_hosts
+
+
+class _LoginRateLimiter:
+    """基于源 IP 的滑动窗口登录防爆破限流器（默认 5 分钟内连错 5 次锁定 300 秒）。"""
+
+    def __init__(self, max_attempts: int = 5, window_sec: float = 300.0, lockout_sec: float = 300.0) -> None:
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_sec = float(window_sec)
+        self.lockout_sec = float(lockout_sec)
+        self._failures: dict[str, deque[float]] = {}
+        self._locked_until: dict[str, float] = {}
+
+    def _prune(self, now: float) -> None:
+        if len(self._failures) > 2048:
+            expired = [k for k, dq in self._failures.items() if not dq or (now - dq[-1]) > self.window_sec]
+            for k in expired:
+                self._failures.pop(k, None)
+        if len(self._locked_until) > 2048:
+            expired_l = [k for k, until in self._locked_until.items() if until <= now]
+            for k in expired_l:
+                self._locked_until.pop(k, None)
+
+    def check_blocked(self, ip: str, now: float | None = None) -> int:
+        t = time.monotonic() if now is None else now
+        until = self._locked_until.get(ip, 0.0)
+        if until > t:
+            return max(1, int(until - t + 0.999))
+        if ip in self._locked_until:
+            self._locked_until.pop(ip, None)
+        return 0
+
+    def record_failure(self, ip: str, now: float | None = None) -> int:
+        t = time.monotonic() if now is None else now
+        self._prune(t)
+        dq = self._failures.setdefault(ip, deque())
+        while dq and (t - dq[0]) > self.window_sec:
+            dq.popleft()
+        dq.append(t)
+        if len(dq) >= self.max_attempts:
+            self._locked_until[ip] = t + self.lockout_sec
+            dq.clear()
+            return int(self.lockout_sec)
+        return 0
+
+    def reset(self, ip: str) -> None:
+        self._failures.pop(ip, None)
+        self._locked_until.pop(ip, None)
+
+
 def _sync_news_runtime_cfg(news: NewsEngine, settings: SettingsStore) -> None:
     news.set_llm_config(
         settings.data.get("llm_base_url", ""),
@@ -353,6 +445,7 @@ def create_app(
 
     app = FastAPI(title="FlashTape News & Multi-Venue Trade Terminal", lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=500)
+    login_limiter = _LoginRateLimiter(max_attempts=5, window_sec=300.0, lockout_sec=300.0)
     app.state.hub = hub
     app.state.settings = settings
     app.state.alpha_store = alpha_store
@@ -361,15 +454,22 @@ def create_app(
     app.state.news = news
     app.state.poly_radar = poly_radar
     app.state.executor = executor
+    app.state.login_limiter = login_limiter
 
-    # 全局 API 密码锁中间件 + 智能强缓存头（静态带版本指纹资源 immutable 强缓存）
+    # 全局同源防 CSRF 中间件 + API 密码锁 + 智能强缓存头
     @app.middleware("http")
     async def auth_and_cache_middleware(request: Request, call_next: Any) -> Response:
         path = request.url.path
-        if path.startswith("/api/") and not path.startswith("/api/auth/"):
-            if not _is_authenticated(settings, request.cookies.get(SESSION_COOKIE_NAME), request.headers.get("X-Terminal-Password")):
-                return JSONResponse(status_code=401, content={"detail": "请输入访问密码解锁终端"})
+        if path.startswith("/api/"):
+            if not _is_same_origin_headers(request.headers):
+                return JSONResponse(status_code=403, content={"detail": "已拦截跨站请求（Origin / Sec-Fetch-Site 同源校验未通过）"})
+            if not path.startswith("/api/auth/"):
+                if not _is_authenticated(settings, request.cookies.get(SESSION_COOKIE_NAME), request.headers.get("X-Terminal-Password")):
+                    return JSONResponse(status_code=401, content={"detail": "请输入访问密码解锁终端"})
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
         if path.startswith("/static/"):
             if "v" in request.query_params or path.startswith("/static/vendor/"):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
@@ -401,18 +501,35 @@ def create_app(
         return {"auth_required": required, "authenticated": authed}
 
     @app.post("/api/auth/login")
-    async def api_auth_login(req: LoginReq, response: Response) -> dict[str, Any]:
+    async def api_auth_login(req: LoginReq, request: Request, response: Response) -> dict[str, Any]:
         expected = settings.effective_password()
         if not expected:
             return {"ok": True, "auth_required": False}
+        client_ip = _extract_client_ip(request)
+        retry_after = login_limiter.check_blocked(client_ip)
+        if retry_after > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"密码连续错误次数过多，已触发防爆破锁定，请 {retry_after} 秒后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
         if not hmac.compare_digest(req.password.strip(), expected):
+            locked_sec = login_limiter.record_failure(client_ip)
+            if locked_sec > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"密码错误且已达尝试上限，已锁定 {locked_sec} 秒",
+                    headers={"Retry-After": str(locked_sec)},
+                )
             raise HTTPException(status_code=401, detail="密码错误")
+        login_limiter.reset(client_ip)
         token = _make_session_token(settings)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
             httponly=True,
-            samesite="lax",
+            samesite="strict",
+            secure=_is_https_request(request),
             max_age=7 * 24 * 3600,
         )
         return {"ok": True, "authenticated": True}
@@ -638,7 +755,8 @@ def create_app(
 
     @app.post("/api/risk/unlock-today")
     async def api_risk_unlock_today() -> dict[str, Any]:
-        acct = executor.paper.unlock_today_kill_switch()
+        executor.unlock_today_kill_switch()
+        acct = await executor.get_account_snapshot()
         await hub.broadcast("account_update", {"message": "已手动临时解锁今日熔断锁（请谨慎控仓）", "account": acct})
         return {"ok": True, "account": acct}
 
@@ -671,6 +789,11 @@ def create_app(
 
     @app.post("/api/position/tpsl")
     async def api_position_tpsl(req: TpSlReq) -> dict[str, Any]:
+        if settings.data.get("trade_mode", "paper") != "paper":
+            raise HTTPException(
+                status_code=400,
+                detail="实盘模式开新仓会自动原生下发 TP/SL；修改已有持仓的交易所止盈止损单请前往交易所原端操作",
+            )
         try:
             res = executor.paper.update_tpsl(req.venue, req.coin, req.tp_price, req.sl_price)
             await hub.broadcast("account_update", {"message": f"{req.coin.upper()} TP/SL 已更新", "account": res["account"]})
@@ -824,18 +947,18 @@ def create_app(
         return settings.public_view()
 
     @app.post("/api/settings")
-    async def api_update_settings(req: SettingsUpdateReq, response: Response) -> dict[str, Any]:
+    async def api_update_settings(req: SettingsUpdateReq, request: Request, response: Response) -> dict[str, Any]:
         patch = req.model_dump(exclude_none=True)
         reset_eq = patch.pop("reset_paper_equity", None)
         settings.update(patch)
         _sync_news_runtime_cfg(news, settings)
-        # 若修改了密码且已认证，刷新 Cookie 避免把自己踢出
         if "auth_password" in patch and settings.effective_password():
             response.set_cookie(
                 key=SESSION_COOKIE_NAME,
                 value=_make_session_token(settings),
                 httponly=True,
-                samesite="lax",
+                samesite="strict",
+                secure=_is_https_request(request),
                 max_age=7 * 24 * 3600,
             )
         acct = executor.paper.reset(reset_eq) if reset_eq is not None else await executor.get_account_snapshot()
@@ -844,6 +967,9 @@ def create_app(
 
     @app.websocket("/ws/stream")
     async def ws_stream(ws: WebSocket) -> None:
+        if not _is_same_origin_headers(ws.headers):
+            await ws.close(code=4403)
+            return
         if not _is_authenticated(settings, ws.cookies.get(SESSION_COOKIE_NAME), ws.headers.get("X-Terminal-Password")):
             await ws.close(code=4401)
             return

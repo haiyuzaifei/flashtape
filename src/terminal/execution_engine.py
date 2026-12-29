@@ -214,6 +214,52 @@ def quantize_binance_price(px: float, tick_sz: float, round_mode: str = "nearest
     return quantize_okx_price(px, tick_sz, round_mode=round_mode)
 
 
+def _format_decimal_plain(d: Decimal) -> str:
+    """将 Decimal 输出为无科学计数法、去尾部无效 0 的十进制字符串。"""
+    txt = format(d.normalize(), "f")
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
+    return txt or "0"
+
+
+def _resolve_tpsl_prices(
+    side: str,
+    ref_price: float,
+    tp_pct: float | None = None,
+    sl_pct: float | None = None,
+    tp_price: float | None = None,
+    sl_price: float | None = None,
+) -> tuple[float | None, float | None]:
+    """根据方向与参考入场价计算并校验止盈/止损触发价（供实盘原生 TP/SL 下发使用）。"""
+    px = float(ref_price)
+    if not math.isfinite(px) or px <= 0:
+        return None, None
+    is_buy = str(side or "BUY").upper() == "BUY"
+    eff_tp: float | None = None
+    eff_sl: float | None = None
+    if tp_price is not None and float(tp_price) > 0:
+        eff_tp = float(tp_price)
+    elif tp_pct is not None and float(tp_pct) > 0:
+        eff_tp = px * (1.0 + float(tp_pct) / 100.0) if is_buy else px * (1.0 - float(tp_pct) / 100.0)
+
+    if sl_price is not None and float(sl_price) > 0:
+        eff_sl = float(sl_price)
+    elif sl_pct is not None and float(sl_pct) > 0:
+        eff_sl = px * (1.0 - float(sl_pct) / 100.0) if is_buy else px * (1.0 + float(sl_pct) / 100.0)
+
+    if eff_tp is not None:
+        if is_buy and eff_tp <= px:
+            raise ValueError(f"多单止盈价 ({eff_tp:g}) 必须高于参考入场价 ({px:g})")
+        if (not is_buy) and (eff_tp <= 0 or eff_tp >= px):
+            raise ValueError(f"空单止盈价 ({eff_tp:g}) 必须低于参考入场价 ({px:g}) 且大于 0")
+    if eff_sl is not None:
+        if is_buy and (eff_sl <= 0 or eff_sl >= px):
+            raise ValueError(f"多单止损价 ({eff_sl:g}) 必须低于参考入场价 ({px:g}) 且大于 0")
+        if (not is_buy) and eff_sl <= px:
+            raise ValueError(f"空单止损价 ({eff_sl:g}) 必须高于参考入场价 ({px:g})")
+    return eff_tp, eff_sl
+
+
 def _estimate_liq_price(side: str, entry: float, leverage: float) -> float:
     lev = max(1.0, float(leverage))
     if side == "LONG":
@@ -299,8 +345,12 @@ class SettingsStore:
             "llm_model": "",
         }
         self._load()
-        # 若未显式配置 LLM，自动尝试从环境或 ~/.env 静默接入 GEMINI_API_KEY
-        if not self.data.get("llm_api_key"):
+        # 安全原则：默认绝不静默读取 ~/.env 中的 GEMINI_API_KEY（避免未经授权消耗用户额度）。
+        # 仅当用户显式设置环境变量 FLASHTAPE_ENABLE_ENV_LLM=1 时，才允许自动从环境导入。
+        if (
+            not self.data.get("llm_api_key")
+            and os.environ.get("FLASHTAPE_ENABLE_ENV_LLM", "").strip().lower() in ("1", "true", "yes")
+        ):
             gm_key = _read_gemini_key_from_dotenv()
             if gm_key:
                 self.data["llm_api_key"] = gm_key
@@ -1596,23 +1646,57 @@ class OKXLiveConnector:
         return snap
 
     @staticmethod
-    def compute_okx_contracts(amount_usd: float, price: float, spec: dict[str, float]) -> int:
-        """严格按 OKX ctVal / lotSz / minSz 计算合规张数，严禁低于 minSz 时静默放大仓位！"""
+    def quantize_okx_contracts(raw_contracts: float, spec: dict[str, float], enforce_min: bool = True) -> str:
+        """使用 Decimal 严格按 OKX lotSz / minSz 向下量化合约张数（原生支持小数张，绝不把不足 1 张放大为 1 张）。"""
+        lot_sz = float(spec.get("lotSz") or 1.0)
+        min_sz = float(spec.get("minSz") or lot_sz)
+        val = float(raw_contracts)
+        if not math.isfinite(val) or val <= 0:
+            raise ValueError("无效的 OKX 合约张数")
+        d_raw = Decimal(str(val))
+        d_step = Decimal(str(lot_sz if lot_sz > 0 else 1.0)).normalize()
+        d_min = Decimal(str(min_sz if min_sz > 0 else lot_sz)).normalize()
+        steps = (d_raw / d_step).to_integral_value(rounding=ROUND_FLOOR)
+        q_dec = (steps * d_step).normalize()
+        if enforce_min and (q_dec < d_min or q_dec <= 0):
+            raise ValueError(
+                f"合约张数 {val:g} 低于 OKX 最小下单张数 minSz={min_sz:g} (lotSz={lot_sz:g})，已拦截以防隐性超额开仓"
+            )
+        if q_dec <= 0:
+            q_dec = d_raw
+        return _format_decimal_plain(q_dec)
+
+    @staticmethod
+    def compute_okx_contracts_str(amount_usd: float, price: float, spec: dict[str, float]) -> str:
+        """严格按 OKX ctVal / lotSz / minSz 计算合规十进制张数字符串（支持小数张，严禁静默放大仓位）。"""
         ct_val = float(spec.get("ctVal") or 1.0)
         lot_sz = float(spec.get("lotSz") or 1.0)
         min_sz = float(spec.get("minSz") or 1.0)
-        if price <= 0 or ct_val <= 0:
+        px = float(price)
+        if not math.isfinite(px) or px <= 0 or not math.isfinite(ct_val) or ct_val <= 0:
             raise ValueError("无效的合约面值或成交价格")
-        raw_ct = (float(amount_usd) / float(price)) / ct_val
-        step = max(1e-9, lot_sz)
-        quantized = math.floor(raw_ct / step + 1e-9) * step
-        if quantized < min_sz - 1e-9:
-            min_usd = min_sz * ct_val * price
+        d_amt = Decimal(str(float(amount_usd)))
+        d_px = Decimal(str(px))
+        d_ct = Decimal(str(ct_val))
+        d_step = Decimal(str(lot_sz if lot_sz > 0 else 1.0)).normalize()
+        d_min = Decimal(str(min_sz if min_sz > 0 else lot_sz)).normalize()
+        raw_ct = (d_amt / d_px) / d_ct
+        steps = (raw_ct / d_step).to_integral_value(rounding=ROUND_FLOOR)
+        q_dec = (steps * d_step).normalize()
+        if q_dec < d_min or q_dec <= 0:
+            min_usd = float(d_min * d_ct * d_px)
             raise ValueError(
                 f"下单金额 ${amount_usd:.2f} 低于 OKX 最小合约张数门槛 ${min_usd:.2f} "
                 f"(minSz={min_sz:g}, ctVal={ct_val:g})，已拦截以防隐性超额开仓"
             )
-        return max(1, int(round(quantized)))
+        return _format_decimal_plain(q_dec)
+
+    @staticmethod
+    def compute_okx_contracts(amount_usd: float, price: float, spec: dict[str, float]) -> int | float:
+        """返回精确的 OKX 合约张数（整数张返回 int，小数张返回精确 float，绝不强行凑整为 1 张）。"""
+        sz_str = OKXLiveConnector.compute_okx_contracts_str(amount_usd, price, spec)
+        d = Decimal(sz_str)
+        return int(d) if d == d.to_integral_value() else float(d)
 
     async def _ensure_leverage(self, inst_id: str, leverage: float) -> None:
         target_lev = int(max(1, min(40, round(float(leverage)))))
@@ -1637,19 +1721,21 @@ class OKXLiveConnector:
         leverage: float,
         limit_price: float | None = None,
         reduce_only: bool = False,
-        contracts_override: int | None = None,
+        contracts_override: float | str | None = None,
+        tp_price: float | None = None,
+        sl_price: float | None = None,
     ) -> dict[str, Any]:
         c = coin.upper()
         inst_id = f"{c}-USDT-SWAP"
         spec = await self.market.get_okx_instrument_spec(c)
         tick_sz = float(spec.get("tickSz") or 0.01)
         if contracts_override is not None:
-            contracts = max(1, int(contracts_override))
+            sz_str = self.quantize_okx_contracts(float(contracts_override), spec, enforce_min=not reduce_only)
         else:
             px = float(limit_price) if (order_type.upper() == "LIMIT" and limit_price) else float(market_price)
             if px <= 0:
                 raise ValueError(f"无法获取 {c} 当前价格")
-            contracts = self.compute_okx_contracts(amount_usd, px, spec)
+            sz_str = self.compute_okx_contracts_str(amount_usd, px, spec)
 
         if not reduce_only:
             await self._ensure_leverage(inst_id, leverage)
@@ -1677,11 +1763,24 @@ class OKXLiveConnector:
             "tdMode": "cross",
             "side": side.lower(),
             "ordType": ord_type,
-            "sz": str(contracts),
+            "sz": sz_str,
             "reduceOnly": bool(reduce_only),
         }
         if px_to_send:
             payload["px"] = px_to_send
+
+        algo: dict[str, str] = {}
+        if not reduce_only:
+            if tp_price is not None and float(tp_price) > 0:
+                algo["tpTriggerPx"] = quantize_okx_price(float(tp_price), tick_sz, round_mode="nearest")
+                algo["tpOrdPx"] = "-1"
+                algo["tpTriggerPxType"] = "mark"
+            if sl_price is not None and float(sl_price) > 0:
+                algo["slTriggerPx"] = quantize_okx_price(float(sl_price), tick_sz, round_mode="nearest")
+                algo["slOrdPx"] = "-1"
+                algo["slTriggerPxType"] = "mark"
+            if algo:
+                payload["attachAlgoOrds"] = [algo]
 
         body = json.dumps(payload)
         path = "/api/v5/trade/order"
@@ -1689,8 +1788,18 @@ class OKXLiveConnector:
         data = resp.json()
         if data.get("code") != "0":
             raise ValueError(f"OKX 下单失败: {data.get('msg')} {data.get('data')}")
-        # 不在下单热路径同步阻塞第二次账本 RTT，立即返回缓存快照并由协调器异步刷新广播
-        return {"ok": True, "venue": "okx", "result": data.get("data"), "account": self._last_account_snap or await self.get_account_snapshot()}
+        rows = data.get("data") or []
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("sCode") or "0") != "0":
+                raise ValueError(f"OKX 委托被交易所拒绝 ({row.get('sCode')}): {row.get('sMsg') or row}")
+        return {
+            "ok": True,
+            "venue": "okx",
+            "sz": sz_str,
+            "tpsl_attached": bool(algo),
+            "result": rows,
+            "account": self._last_account_snap or await self.get_account_snapshot(),
+        }
 
     async def close_position(self, coin: str, market_price: float, pct: float = 100.0) -> dict[str, Any]:
         snap = await self.get_account_snapshot()
@@ -1699,9 +1808,10 @@ class OKXLiveConnector:
         if not pos:
             raise ValueError(f"OKX 当前无 {c} 持仓")
         ratio = max(0.01, min(1.0, float(pct) / 100.0))
-        sz = max(1, int(round(float(pos["qty"]) * ratio)))
+        pos_qty = Decimal(str(pos["qty"]))
+        close_qty = float(pos_qty) if ratio >= 0.999 else float(pos_qty * Decimal(str(ratio)))
         close_side = "sell" if pos["side"] == "LONG" else "buy"
-        return await self.place_order(c, close_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=True, contracts_override=sz)
+        return await self.place_order(c, close_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=True, contracts_override=close_qty)
 
     async def reverse_position(self, coin: str, market_price: float) -> dict[str, Any]:
         snap = await self.get_account_snapshot()
@@ -1709,15 +1819,15 @@ class OKXLiveConnector:
         pos = next((p for p in snap["positions"] if p["coin"] == c), None)
         if not pos:
             raise ValueError(f"OKX 当前无 {c} 持仓，无法反手")
-        sz = max(1, int(round(float(pos["qty"]))))
+        pos_qty = Decimal(str(pos["qty"]))
         rev_side = "sell" if pos["side"] == "LONG" else "buy"
         try:
-            return await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=False, contracts_override=sz * 2)
+            return await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=False, contracts_override=float(pos_qty * Decimal("2")))
         except ValueError as e:
             if "posSide" not in str(e) and "51000" not in str(e):
                 raise
-            await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=True, contracts_override=sz)
-            return await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=False, contracts_override=sz)
+            await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=True, contracts_override=float(pos_qty))
+            return await self.place_order(c, rev_side, "MARKET", 0.0, market_price, pos["leverage"], reduce_only=False, contracts_override=float(pos_qty))
 
 
 class HyperliquidLiveConnector:
@@ -1802,6 +1912,32 @@ class HyperliquidLiveConnector:
         self._synced_leverage.clear()
         return ex
 
+    @staticmethod
+    def _assert_hl_order_accepted(result: Any, action: str = "下单") -> dict[str, Any]:
+        """严格校验 Hyperliquid 交易所回执，杜绝拒单/保证金不足/滑点越界却返回 ok=True。"""
+        if not isinstance(result, dict):
+            raise ValueError(f"Hyperliquid {action}返回异常格式: {result}")
+        if result.get("status") != "ok":
+            err = result.get("response") or result
+            raise ValueError(f"Hyperliquid {action}失败: {err}")
+        resp = result.get("response")
+        if isinstance(resp, str):
+            raise ValueError(f"Hyperliquid {action}被拒绝: {resp}")
+        if isinstance(resp, dict):
+            data = resp.get("data")
+            if isinstance(data, dict) and "statuses" in data:
+                statuses = data.get("statuses")
+                if not isinstance(statuses, list) or len(statuses) == 0:
+                    raise ValueError(f"Hyperliquid {action}无有效委托回执: {result}")
+                errors = [
+                    str(st["error"])
+                    for st in statuses
+                    if isinstance(st, dict) and st.get("error")
+                ]
+                if errors:
+                    raise ValueError(f"Hyperliquid {action}被交易所拒绝: {'; '.join(errors)}")
+        return result
+
     async def place_order(
         self,
         coin: str,
@@ -1813,6 +1949,8 @@ class HyperliquidLiveConnector:
         limit_price: float | None = None,
         reduce_only: bool = False,
         qty_override: float | None = None,
+        tp_price: float | None = None,
+        sl_price: float | None = None,
     ) -> dict[str, Any]:
         c_up = self.market.resolve_hl_coin(coin)
         detail = await self.market.get_market_detail("hyperliquid", c_up)
@@ -1826,7 +1964,7 @@ class HyperliquidLiveConnector:
         is_buy = side.upper() == "BUY"
         target_lev = int(max(1, min(40, leverage)))
 
-        def _sync_exec() -> Any:
+        def _sync_exec() -> tuple[Any, list[dict[str, Any]], list[str]]:
             with self._exec_lock:
                 exchange = self._build_exchange()
                 if (not reduce_only) and self._synced_leverage.get(c_up) != target_lev:
@@ -1838,21 +1976,57 @@ class HyperliquidLiveConnector:
                 otype = order_type.upper()
                 if otype == "LIMIT":
                     q_px = quantize_hl_price(px, sz_dec, round_mode="nearest")
-                    return exchange.order(c_up, is_buy, sz, q_px, {"limit": {"tif": "Gtc"}}, reduce_only=reduce_only)
-                if otype == "PULLBACK_MAKER":
+                    main_res = exchange.order(c_up, is_buy, sz, q_px, {"limit": {"tif": "Gtc"}}, reduce_only=reduce_only)
+                elif otype == "PULLBACK_MAKER":
                     raw_m = float(limit_price) if limit_price else (market_price * (0.994 if is_buy else 1.006))
                     q_px = quantize_hl_price(raw_m, sz_dec, round_mode="down" if is_buy else "up")
-                    return exchange.order(c_up, is_buy, sz, q_px, {"limit": {"tif": "Alo"}}, reduce_only=reduce_only)
-                if otype == "PROTECTED_IOC":
+                    main_res = exchange.order(c_up, is_buy, sz, q_px, {"limit": {"tif": "Alo"}}, reduce_only=reduce_only)
+                elif otype == "PROTECTED_IOC":
                     bps = float(self.settings.data.get("max_slippage_bps", 25.0)) / 10000.0
                     raw_cap = market_price * (1.0 + bps if is_buy else 1.0 - bps)
                     cap_px = quantize_hl_price(raw_cap, sz_dec, round_mode="down" if is_buy else "up")
-                    return exchange.order(c_up, is_buy, sz, cap_px, {"limit": {"tif": "Ioc"}}, reduce_only=reduce_only)
-                q_mkt_px = quantize_hl_price(px, sz_dec, round_mode="nearest")
-                return exchange.market_open(c_up, is_buy, sz, px=q_mkt_px, slippage=0.01) if not reduce_only else exchange.market_close(c_up, sz=sz)
+                    main_res = exchange.order(c_up, is_buy, sz, cap_px, {"limit": {"tif": "Ioc"}}, reduce_only=reduce_only)
+                else:
+                    q_mkt_px = quantize_hl_price(px, sz_dec, round_mode="nearest")
+                    main_res = exchange.market_open(c_up, is_buy, sz, px=q_mkt_px, slippage=0.01) if not reduce_only else exchange.market_close(c_up, sz=sz)
 
-        result = await asyncio.to_thread(_sync_exec)
-        return {"ok": True, "venue": "hyperliquid", "result": result, "account": self._last_account_snap or await self.get_account_snapshot()}
+                self._assert_hl_order_accepted(main_res, action="下单")
+
+                tpsl_results: list[dict[str, Any]] = []
+                tpsl_errors: list[str] = []
+                if not reduce_only:
+                    for tag, raw_trig in (("sl", sl_price), ("tp", tp_price)):
+                        if raw_trig is None or float(raw_trig) <= 0:
+                            continue
+                        try:
+                            trig_px = quantize_hl_price(float(raw_trig), sz_dec, round_mode="nearest")
+                            sub_res = exchange.order(
+                                c_up,
+                                not is_buy,
+                                sz,
+                                trig_px,
+                                {"trigger": {"isMarket": True, "triggerPx": trig_px, "tpsl": tag}},
+                                reduce_only=True,
+                            )
+                            self._assert_hl_order_accepted(sub_res, action="止损单" if tag == "sl" else "止盈单")
+                            tpsl_results.append({"type": tag, "trigger_px": trig_px, "result": sub_res})
+                        except Exception as sub_err:
+                            logger.warning("HL 原生 %s 触发单挂单失败 (%s): %s", tag.upper(), c_up, sub_err)
+                            tpsl_errors.append(f"{tag.upper()} 挂单失败: {sub_err}")
+                return main_res, tpsl_results, tpsl_errors
+
+        result, tpsl_results, tpsl_errors = await asyncio.to_thread(_sync_exec)
+        out: dict[str, Any] = {
+            "ok": True,
+            "venue": "hyperliquid",
+            "result": result,
+            "tpsl_orders": tpsl_results,
+            "tpsl_attached": bool(tpsl_results) and not tpsl_errors,
+            "account": self._last_account_snap or await self.get_account_snapshot(),
+        }
+        if tpsl_errors:
+            out["tpsl_warning"] = "主单已成交，但交易所保护单存在异常，请立即核对：" + "；".join(tpsl_errors)
+        return out
 
     async def close_position(self, coin: str, pct: float = 100.0) -> dict[str, Any]:
         snap = self._last_account_snap or await self.get_account_snapshot()
@@ -1871,7 +2045,8 @@ class HyperliquidLiveConnector:
         def _sync_close() -> Any:
             with self._exec_lock:
                 exchange = self._build_exchange()
-                return exchange.market_close(c, sz=close_sz) if close_sz else exchange.market_close(c)
+                res = exchange.market_close(c, sz=close_sz) if close_sz else exchange.market_close(c)
+                return self._assert_hl_order_accepted(res, action="平仓")
 
         result = await asyncio.to_thread(_sync_close)
         return {"ok": True, "venue": "hyperliquid", "realized_pnl": 0.0, "result": result, "account": snap}
@@ -2010,6 +2185,8 @@ class BinanceFuturesConnector:
         limit_price: float | None = None,
         reduce_only: bool = False,
         qty_override: float | None = None,
+        tp_price: float | None = None,
+        sl_price: float | None = None,
     ) -> dict[str, Any]:
         c = coin.upper()
         sym = f"{c}USDT"
@@ -2050,7 +2227,47 @@ class BinanceFuturesConnector:
             params["type"] = "MARKET"
 
         result = await self._req("POST", "/fapi/v1/order", params)
-        return {"ok": True, "venue": "binance_perp", "result": result, "account": self._last_account_snap or await self.get_account_snapshot()}
+        tpsl_orders: list[dict[str, Any]] = []
+        tpsl_errors: list[str] = []
+        if not reduce_only:
+            close_side = "SELL" if is_buy else "BUY"
+            for tag, bn_type, raw_trig in (
+                ("sl", "STOP_MARKET", sl_price),
+                ("tp", "TAKE_PROFIT_MARKET", tp_price),
+            ):
+                if raw_trig is None or float(raw_trig) <= 0:
+                    continue
+                try:
+                    stop_px = quantize_binance_price(float(raw_trig), tick_sz, round_mode="nearest")
+                    sub_res = await self._req(
+                        "POST",
+                        "/fapi/v1/order",
+                        {
+                            "symbol": sym,
+                            "side": close_side,
+                            "type": bn_type,
+                            "stopPrice": stop_px,
+                            "quantity": qty_str,
+                            "reduceOnly": "true",
+                            "workingType": "MARK_PRICE",
+                        },
+                    )
+                    tpsl_orders.append({"type": tag, "stopPrice": stop_px, "result": sub_res})
+                except Exception as sub_err:
+                    logger.warning("Binance 永续原生 %s 单挂单失败 (%s): %s", bn_type, sym, sub_err)
+                    tpsl_errors.append(f"{tag.upper()} 挂单失败: {sub_err}")
+
+        out: dict[str, Any] = {
+            "ok": True,
+            "venue": "binance_perp",
+            "result": result,
+            "tpsl_orders": tpsl_orders,
+            "tpsl_attached": bool(tpsl_orders) and not tpsl_errors,
+            "account": self._last_account_snap or await self.get_account_snapshot(),
+        }
+        if tpsl_errors:
+            out["tpsl_warning"] = "主单已成交，但交易所保护单存在异常，请立即核对：" + "；".join(tpsl_errors)
+        return out
 
     async def close_position(self, coin: str, market_price: float, pct: float = 100.0) -> dict[str, Any]:
         snap = await self.get_account_snapshot()
@@ -2190,6 +2407,8 @@ class BinanceSpotConnector:
         market_price: float,
         limit_price: float | None = None,
         qty_override: float | None = None,
+        tp_price: float | None = None,
+        sl_price: float | None = None,
     ) -> dict[str, Any]:
         c = coin.upper()
         sym = f"{c}USDT"
@@ -2231,7 +2450,16 @@ class BinanceSpotConnector:
                 params["type"] = "MARKET"
 
         result = await self._req("POST", "/api/v3/order", params)
-        return {"ok": True, "venue": "binance_spot", "result": result, "account": self._last_account_snap or await self.get_account_snapshot()}
+        out: dict[str, Any] = {
+            "ok": True,
+            "venue": "binance_spot",
+            "result": result,
+            "tpsl_attached": False,
+            "account": self._last_account_snap or await self.get_account_snapshot(),
+        }
+        if (tp_price is not None and float(tp_price) > 0) or (sl_price is not None and float(sl_price) > 0):
+            out["tpsl_warning"] = "Binance 现货单暂不支持原子附带止盈/止损单，请成交后在交易所挂 OCO 止损保护"
+        return out
 
     async def close_position(self, coin: str, market_price: float, pct: float = 100.0) -> dict[str, Any]:
         snap = await self.get_account_snapshot()
@@ -2268,9 +2496,73 @@ class ExecutionCoordinator:
         self._inflight_idem: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._idem_lock = asyncio.Lock()
         self._acct_lock = asyncio.Lock()
+        self._live_day_anchor: dict[str, tuple[str, float]] = {}
+        self._live_kill_switch_unlocked_day: dict[str, str] = {}
 
     def _loss_pct(self) -> float:
         return float(self.settings.data.get("daily_max_loss_pct", 3.0))
+
+    def _attach_live_risk_meta(self, mode: str, snap: dict[str, Any]) -> dict[str, Any]:
+        """为实盘账户快照注入当日回撤与单日最大亏损熔断状态（UTC 日内锚点）。"""
+        today = _utc_today_str()
+        eq = float(snap.get("equity") or 0.0)
+        max_loss = self._loss_pct()
+        if eq > 0:
+            anc = self._live_day_anchor.get(mode)
+            if not anc or anc[0] != today or anc[1] <= 0:
+                self._live_day_anchor[mode] = (today, eq)
+                start_eq = eq
+            else:
+                start_eq = anc[1]
+            daily_pnl_pct = round(((eq - start_eq) / start_eq) * 100.0, 2) if start_eq > 0 else 0.0
+        else:
+            daily_pnl_pct = 0.0
+        unlocked = self._live_kill_switch_unlocked_day.get(mode) == today
+        triggered = bool(max_loss > 0 and (not unlocked) and daily_pnl_pct <= -abs(max_loss))
+        snap["daily_pnl_pct"] = daily_pnl_pct
+        snap["daily_max_loss_pct"] = max_loss
+        snap["kill_switch_triggered"] = triggered
+        snap["live_tpsl_native"] = mode in ("okx", "hyperliquid", "binance_perp")
+        return snap
+
+    async def _check_live_kill_switch(self, mode: str) -> None:
+        """实盘非减仓开仓前强制执行单日最大亏损熔断保护（永不拦截 reduce_only 平仓）。"""
+        max_loss = self._loss_pct()
+        if max_loss <= 0:
+            return
+        today = _utc_today_str()
+        if self._live_kill_switch_unlocked_day.get(mode) == today:
+            return
+        conn_map = {
+            "okx": self.okx,
+            "hyperliquid": self.hl,
+            "binance_perp": self.bn_perp,
+            "binance_spot": self.bn_spot,
+        }
+        conn = conn_map.get(mode)
+        if conn is None:
+            return
+        snap = conn._last_account_snap
+        if snap is None:
+            try:
+                snap = await conn.get_account_snapshot()
+            except Exception:
+                return
+        self._attach_live_risk_meta(mode, snap)
+        if snap.get("kill_switch_triggered"):
+            dd = abs(float(snap.get("daily_pnl_pct") or 0.0))
+            raise ValueError(
+                f"已触发实盘 ({mode}) 单日最大亏损熔断（当日回撤 -{dd:.2f}% >= -{max_loss:.2f}%），"
+                f"已禁止开新仓（平仓不受限），如需强制恢复请先解锁今日熔断"
+            )
+
+    def unlock_today_kill_switch(self) -> dict[str, Any]:
+        """同时临时解锁 Paper 与当前实盘模式的今日单日亏损熔断锁。"""
+        today = _utc_today_str()
+        mode = self.settings.data["trade_mode"]
+        if mode != "paper":
+            self._live_kill_switch_unlocked_day[mode] = today
+        return self.paper.unlock_today_kill_switch()
 
     async def _fast_market_price(self, venue: str, coin: str) -> float:
         """0ms 优先直读内存价格环，仅缓存未命中时回退 REST。"""
@@ -2304,28 +2596,28 @@ class ExecutionCoordinator:
         mode = self.settings.data["trade_mode"]
         if mode == "okx":
             try:
-                return await self.okx.get_account_snapshot()
+                return self._attach_live_risk_meta("okx", await self.okx.get_account_snapshot())
             except Exception as e:
                 snap = self.paper.snapshot(self._loss_pct())
                 snap["mode_warning"] = f"OKX 实盘读取失败，暂显示 Paper 状态：{e}"
                 return snap
         if mode == "hyperliquid":
             try:
-                return await self.hl.get_account_snapshot()
+                return self._attach_live_risk_meta("hyperliquid", await self.hl.get_account_snapshot())
             except Exception as e:
                 snap = self.paper.snapshot(self._loss_pct())
                 snap["mode_warning"] = f"Hyperliquid 读取失败，暂显示 Paper 状态：{e}"
                 return snap
         if mode == "binance_perp":
             try:
-                return await self.bn_perp.get_account_snapshot()
+                return self._attach_live_risk_meta("binance_perp", await self.bn_perp.get_account_snapshot())
             except Exception as e:
                 snap = self.paper.snapshot(self._loss_pct())
                 snap["mode_warning"] = f"Binance 永续读取失败，暂显示 Paper 状态：{e}"
                 return snap
         if mode == "binance_spot":
             try:
-                return await self.bn_spot.get_account_snapshot()
+                return self._attach_live_risk_meta("binance_spot", await self.bn_spot.get_account_snapshot())
             except Exception as e:
                 snap = self.paper.snapshot(self._loss_pct())
                 snap["mode_warning"] = f"Binance 现货读取失败，暂显示 Paper 状态：{e}"
@@ -2439,14 +2731,21 @@ class ExecutionCoordinator:
                 limit_price = pullback_px
 
         mode = self.settings.data["trade_mode"]
-        if mode == "okx":
-            res = await self.okx.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only)
-        elif mode == "hyperliquid":
-            res = await self.hl.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only)
-        elif mode == "binance_perp":
-            res = await self.bn_perp.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only)
-        elif mode == "binance_spot":
-            res = await self.bn_spot.place_order(coin, side, order_type, amount_usd, market_px, limit_price)
+        if mode != "paper":
+            if not reduce_only:
+                await self._check_live_kill_switch(mode)
+            ref_px = float(limit_price) if (order_type in ("LIMIT", "PULLBACK_MAKER") and limit_price) else float(market_px)
+            eff_tp, eff_sl = (None, None) if reduce_only else _resolve_tpsl_prices(side, ref_px, tp_pct, sl_pct, tp_price, sl_price)
+            if mode == "okx":
+                res = await self.okx.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only, tp_price=eff_tp, sl_price=eff_sl)
+            elif mode == "hyperliquid":
+                res = await self.hl.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only, tp_price=eff_tp, sl_price=eff_sl)
+            elif mode == "binance_perp":
+                res = await self.bn_perp.place_order(coin, side, order_type, amount_usd, market_px, leverage, limit_price, reduce_only, tp_price=eff_tp, sl_price=eff_sl)
+            elif mode == "binance_spot":
+                res = await self.bn_spot.place_order(coin, side, order_type, amount_usd, market_px, limit_price, tp_price=eff_tp, sl_price=eff_sl)
+            else:
+                raise ValueError(f"不支持的交易模式: {mode}")
         else:
             async with self._acct_lock:
                 res = self.paper.place_order(
@@ -2535,6 +2834,12 @@ class ExecutionCoordinator:
         return res
 
     async def start_twap(self, req: dict[str, Any]) -> dict[str, Any]:
+        mode = self.settings.data["trade_mode"]
+        if mode != "paper":
+            raise ValueError(
+                f"当前为实盘模式 ({mode})，暂不支持本地自动 TWAP 拆单（防止误走模拟盘）；"
+                f"请改用 市价/保护IOC/限价，或切回 Paper 模拟盘测试 TWAP"
+            )
         venue = str(req.get("venue") or "hyperliquid").lower()
         coin = str(req.get("coin") or "BTC").upper()
         px = await self._fast_market_price(venue, coin)

@@ -20,7 +20,7 @@ import {
   toast,
   unpackBookPayload,
   withPendingBtn,
-} from "./store.js?v=5.3";
+} from "./store.js?v=5.4";
 
 export function renderHeader() {
   $("headerCoin").textContent = state.coin;
@@ -118,9 +118,28 @@ export function renderHeader() {
   }
 
   const mode = state.settings.trade_mode || "paper";
-  $("settingsBtn").classList.toggle("live", mode !== "paper");
+  const isLive = mode !== "paper";
+  $("settingsBtn").classList.toggle("live", isLive);
   const modeMap = { paper: "PAPER", okx: "OKX", hyperliquid: "HL", binance_perp: "BN永续", binance_spot: "BN现货" };
   $("modeLabel").textContent = modeMap[mode] || mode.toUpperCase();
+
+  const liveBanner = $("liveModeBanner");
+  if (liveBanner) {
+    if (isLive) {
+      liveBanner.textContent = mode === "binance_spot"
+        ? "现货实盘：单日熔断已启用；市价单暂不支持原子附带止损，请成交后在交易所挂 OCO 保护（TWAP 仅 Paper 可用）。"
+        : `实盘模式 (${modeMap[mode] || mode})：TP/SL 将原生下发交易所，单日亏损熔断已启用；自动 1R 推保本与 TWAP 仅 Paper 模拟盘生效。`;
+      liveBanner.classList.remove("hidden");
+    } else {
+      liveBanner.classList.add("hidden");
+    }
+  }
+  const twapBtn = document.querySelector('#orderTypeRow .ot-btn[data-ot="TWAP"]');
+  if (twapBtn) {
+    twapBtn.disabled = isLive;
+    twapBtn.title = isLive ? "实盘模式暂不支持自动 TWAP（防止误走模拟盘）" : "本地自动分批拆单（Paper 模拟盘）";
+    if (isLive && state.orderType === "TWAP") setOrderType("MARKET");
+  }
   updateOrderEstimates();
 }
 
@@ -601,8 +620,13 @@ export function renderAccount(acct) {
   $("availText").textContent = `可用 ${fmtUsd(avail)}`;
 
   const ks = acct.kill_switch;
-  $("killBadge").classList.toggle("hidden", !(ks && ks.active));
-  if (ks && ks.active) $("killBadge").textContent = `熔断 ${fmtUsd(ks.today_net_pnl, true)}`;
+  const ksActive = Boolean((ks && ks.active) || acct.kill_switch_triggered);
+  $("killBadge").classList.toggle("hidden", !ksActive);
+  if (ksActive) {
+    $("killBadge").textContent = ks && ks.active
+      ? `熔断 ${fmtUsd(ks.today_net_pnl, true)}`
+      : `实盘熔断 ${Number(acct.daily_pnl_pct || 0).toFixed(2)}%`;
+  }
 
   const positions = acct.positions || [];
   const openOrders = acct.open_orders || [];
@@ -803,6 +827,7 @@ export async function quickTacticalOrder(coin, side, orderType, amountUsd, newsI
       ? `战术挂单已布设：${coin} ${orderType} @ $${fmtPrice(res.order.limit_price)}`
       : `战术成交：${coin} ${orderType} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amountUsd)}`;
     toast(actionMsg, "ok");
+    if (res.tpsl_warning) toast(res.tpsl_warning, "warn");
     if (coin !== state.coin) switchMarket(state.venue, coin, state.interval);
   } catch (e) {
     toast(`${e.message}`, "err");
@@ -829,6 +854,7 @@ export async function quickOrder(coin, side, amountUsd, newsId = null, slPctOver
     refreshReview();
     playChime(side === "BUY" ? 980 : 520, 0.14);
     toast(`已成交：${coin} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amountUsd)} (${lev}x)`, "ok");
+    if (res.tpsl_warning) toast(res.tpsl_warning, "warn");
     if (coin !== state.coin) switchMarket(state.venue, coin, state.interval);
   } catch (e) {
     toast(`下单失败：${e.message}`, "err");
@@ -902,6 +928,7 @@ export async function submitOrder(side, triggerBtn = null) {
     playChime(side === "BUY" ? 980 : 520, 0.14);
     const isPending = Boolean(res.order);
     toast(`${isPending ? `挂单已布设 (@ $${fmtPrice(res.order.limit_price)})` : "成交"}：${state.coin} ${side === "BUY" ? "做多" : "做空"} ${fmtUsd(amt)}`, "ok");
+    if (res.tpsl_warning) toast(res.tpsl_warning, "warn");
   } catch (e) {
     toast(`下单失败：${e.message}`, "err");
   }

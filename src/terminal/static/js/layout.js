@@ -1,6 +1,219 @@
 /* FlashTape V5 ES Module — 全模块化自由拖拽换位、四向无极缩放、三态布局、⌘K 指令面板与设置弹窗 */
 
-import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.3";
+import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.4";
+
+const THEME_STORAGE_KEY = "ft_theme_v1";
+const THEME_PRESET_META = {
+  "dark-amber": { label: "暗黑工业", short: "暗黑", metaColor: "#0e1014", light: false, accent: "#f59e0b", bg: "#07080a", panel: "#0e1014" },
+  "light-clean": { label: "极简亮白", short: "亮白", metaColor: "#ffffff", light: true, accent: "#d97706", bg: "#e9eef5", panel: "#ffffff" },
+  "paper-warm": { label: "护眼暖白", short: "暖白", metaColor: "#fbf8f2", light: true, accent: "#b45309", bg: "#efe9de", panel: "#fbf8f2" },
+  "midnight-cyan": { label: "深蓝终端", short: "深蓝", metaColor: "#0a1220", light: false, accent: "#06b6d4", bg: "#050a14", panel: "#0a1220" },
+};
+const THEME_DEFAULTS = {
+  preset: "dark-amber",
+  cnColors: false,
+  fontSize: 12,
+  customAccent: "",
+  customBg: "",
+  customPanel: "",
+};
+const themeState = { ...THEME_DEFAULTS };
+
+const CUSTOM_CSS_VARS = [
+  "--accent", "--accent-hi", "--accent-bg", "--accent-border", "--btn-on-accent",
+  "--bg", "--panel", "--panel-2", "--panel-3", "--surface-sub", "--card-hover",
+  "--topbar-bg", "--overlay-bg", "--chart-bg",
+];
+
+function hexToRgb(hex) {
+  const m = String(hex || "").trim().match(/^#([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (x) => Math.max(0, Math.min(255, Math.round(x)));
+  return `#${[clamp(r), clamp(g), clamp(b)].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function shiftHex(hex, delta) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return hex;
+  return rgbToHex(rgb.r + delta, rgb.g + delta, rgb.b + delta);
+}
+
+function isLightHex(hex) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return false;
+  return (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) > 150;
+}
+
+function loadThemeState() {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (!p || typeof p !== "object") return;
+    if (p.preset && THEME_PRESET_META[p.preset]) themeState.preset = p.preset;
+    themeState.cnColors = Boolean(p.cnColors);
+    if ([11, 12, 13].includes(Number(p.fontSize))) themeState.fontSize = Number(p.fontSize);
+    if (hexToRgb(p.customAccent)) themeState.customAccent = p.customAccent;
+    if (hexToRgb(p.customBg)) themeState.customBg = p.customBg;
+    if (hexToRgb(p.customPanel)) themeState.customPanel = p.customPanel;
+  } catch (_) {}
+}
+
+function saveThemeState() {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(themeState));
+  } catch (_) {}
+}
+
+function syncThemeWorkshopUI() {
+  const meta = THEME_PRESET_META[themeState.preset] || THEME_PRESET_META["dark-amber"];
+  const effAccent = themeState.customAccent || meta.accent;
+  const effBg = themeState.customBg || meta.bg;
+  const effPanel = themeState.customPanel || meta.panel;
+
+  document.querySelectorAll("#themePresetGrid .theme-card").forEach((c) => {
+    c.classList.toggle("active", c.dataset.themePreset === themeState.preset);
+  });
+  document.querySelectorAll("#themeColorModeRow .theme-seg-btn").forEach((b) => {
+    b.classList.toggle("active", (b.dataset.cnMode === "1") === Boolean(themeState.cnColors));
+  });
+  document.querySelectorAll("#themeDensityRow .theme-seg-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.fontSize) === Number(themeState.fontSize));
+  });
+
+  if ($("themeCustomAccent")) $("themeCustomAccent").value = effAccent;
+  if ($("themeAccentHex")) $("themeAccentHex").textContent = effAccent;
+  if ($("themeCustomBg")) $("themeCustomBg").value = effBg;
+  if ($("themeBgHex")) $("themeBgHex").textContent = effBg;
+  if ($("themeCustomPanel")) $("themeCustomPanel").value = effPanel;
+  if ($("themePanelHex")) $("themePanelHex").textContent = effPanel;
+
+  if ($("themeBtn")) {
+    $("themeBtn").textContent = `皮肤:${meta.short}`;
+  }
+}
+
+export function applyThemeState(persist = true) {
+  const docEl = document.documentElement;
+  const meta = THEME_PRESET_META[themeState.preset] || THEME_PRESET_META["dark-amber"];
+  docEl.dataset.theme = themeState.preset;
+  if (themeState.cnColors) docEl.dataset.cnColors = "1";
+  else delete docEl.dataset.cnColors;
+  docEl.style.setProperty("--ui-font-size", `${themeState.fontSize}px`);
+
+  // 先清除历史自定义覆盖变量，保证切换预设时干干净净
+  for (const k of CUSTOM_CSS_VARS) docEl.style.removeProperty(k);
+
+  if (themeState.customAccent && hexToRgb(themeState.customAccent)) {
+    const ac = themeState.customAccent;
+    const rgb = hexToRgb(ac);
+    docEl.style.setProperty("--accent", ac);
+    docEl.style.setProperty("--accent-hi", isLightHex(ac) ? shiftHex(ac, -18) : shiftHex(ac, 20));
+    docEl.style.setProperty("--accent-bg", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.14)`);
+    docEl.style.setProperty("--accent-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.45)`);
+    docEl.style.setProperty("--btn-on-accent", isLightHex(ac) ? "#09090b" : "#ffffff");
+  }
+
+  if (themeState.customBg && hexToRgb(themeState.customBg)) {
+    docEl.style.setProperty("--bg", themeState.customBg);
+  }
+
+  if (themeState.customPanel && hexToRgb(themeState.customPanel)) {
+    const pn = themeState.customPanel;
+    const rgb = hexToRgb(pn);
+    const dir = isLightHex(pn) ? -1 : 1;
+    docEl.style.setProperty("--panel", pn);
+    docEl.style.setProperty("--panel-2", shiftHex(pn, dir * 8));
+    docEl.style.setProperty("--panel-3", shiftHex(pn, dir * 16));
+    docEl.style.setProperty("--surface-sub", shiftHex(pn, dir * 5));
+    docEl.style.setProperty("--card-hover", shiftHex(pn, dir * 12));
+    docEl.style.setProperty("--topbar-bg", `linear-gradient(180deg, ${shiftHex(pn, dir * 4)} 0%, ${pn} 100%)`);
+    docEl.style.setProperty("--overlay-bg", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.97)`);
+    docEl.style.setProperty("--chart-bg", pn);
+  }
+
+  const metaTag = document.querySelector('meta[name="theme-color"]');
+  if (metaTag) metaTag.setAttribute("content", themeState.customPanel || meta.metaColor);
+
+  if (persist) saveThemeState();
+  syncThemeWorkshopUI();
+  hooks.applyChartTheme();
+}
+
+export function setThemePreset(presetName, notify = true) {
+  if (!THEME_PRESET_META[presetName]) return;
+  themeState.preset = presetName;
+  themeState.customAccent = "";
+  themeState.customBg = "";
+  themeState.customPanel = "";
+  applyThemeState(true);
+  if (notify) toast(`已切换皮肤：${THEME_PRESET_META[presetName].label}`, "ok");
+}
+
+export function toggleCnColors(notify = true) {
+  themeState.cnColors = !themeState.cnColors;
+  applyThemeState(true);
+  if (notify) toast(`涨跌配色已切为：${themeState.cnColors ? "亚洲习惯（红涨绿跌）" : "国际习惯（绿涨红跌）"}`, "info");
+}
+
+export function resetThemeState(notify = true) {
+  Object.assign(themeState, THEME_DEFAULTS);
+  applyThemeState(true);
+  if (notify) toast("已恢复默认「暗黑工业」皮肤", "ok");
+}
+
+export function openThemeModal() {
+  syncThemeWorkshopUI();
+  $("themeModal")?.classList.remove("hidden");
+}
+
+export function bindThemeWorkshop() {
+  loadThemeState();
+  applyThemeState(false);
+
+  if ($("themeBtn")) $("themeBtn").onclick = openThemeModal;
+  if ($("themeClose")) $("themeClose").onclick = () => $("themeModal")?.classList.add("hidden");
+  if ($("themeDoneBtn")) $("themeDoneBtn").onclick = () => $("themeModal")?.classList.add("hidden");
+  if ($("themeResetBtn")) $("themeResetBtn").onclick = () => resetThemeState(true);
+  $("themeModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "themeModal") $("themeModal").classList.add("hidden");
+  });
+
+  document.querySelectorAll("#themePresetGrid .theme-card").forEach((card) => {
+    card.onclick = () => setThemePreset(card.dataset.themePreset, true);
+  });
+
+  $("themeCustomAccent")?.addEventListener("input", (e) => {
+    themeState.customAccent = e.target.value;
+    applyThemeState(true);
+  });
+  $("themeCustomBg")?.addEventListener("input", (e) => {
+    themeState.customBg = e.target.value;
+    applyThemeState(true);
+  });
+  $("themeCustomPanel")?.addEventListener("input", (e) => {
+    themeState.customPanel = e.target.value;
+    applyThemeState(true);
+  });
+
+  document.querySelectorAll("#themeColorModeRow .theme-seg-btn").forEach((btn) => {
+    btn.onclick = () => {
+      themeState.cnColors = btn.dataset.cnMode === "1";
+      applyThemeState(true);
+    };
+  });
+  document.querySelectorAll("#themeDensityRow .theme-seg-btn").forEach((btn) => {
+    btn.onclick = () => {
+      themeState.fontSize = Number(btn.dataset.fontSize || 12);
+      applyThemeState(true);
+    };
+  });
+}
 
 const DOCK_STORAGE_KEY = "ft_dock_layout_v1";
 const DOCK_DEFAULTS = {
@@ -188,6 +401,12 @@ export function openSettingsModal() {
 function buildCommandItems(query) {
   const q = (query || "").trim().toLowerCase();
   const cmds = [
+    { kind: "THEME", title: "皮肤 -> 极简亮白模式", sub: "白天高对比纯白清爽主题 + 亮白 K 线", kw: "theme light white 亮白 浅色 日间 皮肤", run: () => setThemePreset("light-clean", true) },
+    { kind: "THEME", title: "皮肤 -> 护眼暖白模式", sub: "柔和暖白低蓝光，长时复盘护眼", kw: "theme warm paper 暖白 护眼 浅色 皮肤", run: () => setThemePreset("paper-warm", true) },
+    { kind: "THEME", title: "皮肤 -> 暗黑工业模式", sub: "深石墨黑 + 琥珀金（默认）", kw: "theme dark black 暗黑 夜间 皮肤", run: () => setThemePreset("dark-amber", true) },
+    { kind: "THEME", title: "皮肤 -> 深蓝终端模式", sub: "极客深海蓝 + 电光青", kw: "theme midnight blue cyan 深蓝 皮肤", run: () => setThemePreset("midnight-cyan", true) },
+    { kind: "THEME", title: `切换涨跌色 -> ${themeState.cnColors ? "国际绿涨红跌" : "亚洲红涨绿跌"}`, sub: "同步切换 K 线蜡烛、盘口与下单按钮配色", kw: "color 红涨绿跌 绿涨红跌 涨跌 皮肤", run: () => toggleCnColors(true) },
+    { kind: "THEME", title: "打开自定义皮肤工坊", sub: "自由调色盘、亮白/暗黑与字号密度", kw: "theme custom color 自定义 皮肤 配色", run: () => openThemeModal() },
     { kind: "LAYOUT", title: `快讯磁带流移至${dockState.tapeSide === "right" ? "左侧" : "右侧"}`, sub: "左右互换快讯流与主交易区", kw: "tape left right 左 右 换位 新闻 快讯 布局", run: () => toggleTapeSide(true) },
     { kind: "LAYOUT", title: "K线与盘口/下单栏左右互换", sub: "自定义盘口与执行台左右方位", kw: "side chart book left right 盘口 下单 左 右 换位", run: () => toggleSidePos(true) },
     { kind: "LAYOUT", title: "L2 盘口与极速下单上下互换", sub: "下单台置顶或盘口置顶", kw: "book trade top bottom 上 下 盘口 下单 换位", run: () => toggleBookPos(true) },

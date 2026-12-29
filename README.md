@@ -8,11 +8,11 @@
 
 ## 核心特性
 
-### 1. 全模块化自由拖拽工作台（零构建原生 ES Modules）
-- **工业磁带流视觉**：深石墨黑 + 琥珀金高对比终端界面，前端拆分为 7 个零构建原生 ES Modules（`src/terminal/static/js/*.js`），无 Node / Webpack 构建依赖。
+### 1. 全模块化自由拖拽工作台 + 多套主题皮肤（零构建原生 ES Modules）
+- **4 套精选皮肤 + 自由配色工坊**：内置 **暗黑工业 / 极简亮白 / 护眼暖白 / 深蓝终端** 四套主题，顶栏 `皮肤` 按钮一键自定义主强调色、背景色、面板/K 线底色、国际（绿涨红跌）或亚洲（红涨绿跌）涨跌习惯与字号密度，TradingView Lightweight Charts 画布实时同步换肤并持久化至 `localStorage`。
 - **任意模块自由换位**：按住 **快讯磁带流 / K 线画布 / L2 盘口 / 极速下单 / 底部持仓抽屉** 任意模块的 `⋮⋮` 拖拽握把拖至目标位置即可左右/上下互换（零 DOM 闪烁，支持一键左右镜像与一键复位，配置持久化至 `localStorage`）。
 - **四向无极缩放**：全工作台 4 条分割线均采用 Pointer Capture 抗失焦拖拽 + `ResizeObserver` 60fps 实时重绘 K 线画布，双击任意分割线自动重置。
-- **极致打板交互**：`⌘K` 全局极速指令面板、全键盘反射热键（`/`、`j/k`、`1-4`、`Shift+B/S`、`b/r/x`）、快讯悬停防误点锁定、`rAF` 合帧盘口渲染与按钮乐观防重微态。
+- **极致打板交互**：`⌘K` 全局极速指令面板（含换肤/布局/切盘）、全键盘反射热键（`/`、`j/k`、`1-4`、`Shift+B/S`、`b/r/x`）、快讯悬停防误点锁定、`rAF` 合帧盘口渲染与按钮乐观防重微态。
 
 ### 2. 五通道统一行情与执行引擎 (`market_adapter.py`, `execution_engine.py`)
 - **HL（Hyperliquid 永续）**：全量链上加密永续 + **HIP-3 `xyz` 美股/贵金属 7×24 永续**（如 `xyz:NVDA`、`xyz:TSLA`、`xyz:AAPL`、`xyz:GOLD`），支持无提币权限 Agent Wallet 实盘。
@@ -95,11 +95,20 @@ PYTHONPATH=. pytest -v
 
 ---
 
-## 隐私与安全须知
+## 隐私、实盘边界与安全防护
 
-- 本仓库不包含任何个人 API Key、钱包私钥、交易所凭证、浏览器 Cookie、交易记录或服务器 IP。
-- 运行时密钥仅保存在本地 `data/terminal_secrets.json`（权限 `0600`），默认被 `.gitignore` 严格忽略。
-- 实盘接入时：Hyperliquid 请使用**无提币权限的 Agent Wallet**；Binance / OKX 请仅开启读取与交易权限、关闭提币并绑定 IP 白名单。
+### 实盘执行能力边界（透明约定）
+- **原生交易所 TP/SL**：OKX V5（`attachAlgoOrds` 原子附带）、Hyperliquid（原生 `reduce_only` 触发止损/止盈单）、Binance 永续（`STOP_MARKET` / `TAKE_PROFIT_MARKET` `reduceOnly`）在实盘开仓时均会直接下发交易所保护单；Binance 现货暂不支持原子附带止损，成交后会显式提示前往交易所挂 OCO 保护。
+- **精度与拒单严检**：OKX 全程使用 `Decimal` 按 `lotSz`/`minSz` 向下量化，原生支持小数张（严禁把不足 1 张凑整放大成 1 张）；Hyperliquid 与 OKX 子回执严格校验 `statuses[].error` / `sCode`，拒单绝不误报成交。
+- **单日亏损熔断锁**：Paper 模拟盘与全部实盘模式均生效（UTC 日内净值锚点，触达回撤阈值即拦截开新仓、永不拦截 `reduce_only` 平仓）。
+- **Paper 专用功能**：自动 1R 推保本/追踪止盈与本地自动 TWAP 拆单仅在 `Paper` 模拟盘生效；实盘模式下后台和界面均已禁用本地 TWAP 以防误走模拟盘。
+
+### 安全与密钥零静默原则
+- **同源防 CSRF / CSWSH 校验**：所有 `/api/*` 与 `/ws/stream` 请求强制校验 `Origin` 与 `Sec-Fetch-Site`，拦截恶意跨站网页从浏览器访问本机服务（返回 `403` / `4403`），并附加 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。
+- **登录防爆破与安全 Cookie**：`/api/auth/login` 内置按源 IP 滑动窗口限流（5 分钟连错 5 次锁定 300 秒，返回 `429 Retry-After`）；会话 Cookie 强制 `HttpOnly`、`SameSite=Strict`，HTTPS 下自动开启 `Secure`。
+- **绝不静默读取本机 `~/.env`**：启动与部署脚本默认绝不读取或上传 `~/.env` 中的 `GEMINI_API_KEY`（避免在未授权情况下消耗个人 AI 额度）；如需 AI 研判请在 Web「设置」页手动填写（或显式设置 `FLASHTAPE_ENABLE_ENV_LLM=1`）。
+- **精确锁版本依赖**：`requirements-terminal.txt` 与 `requirements.txt` 已锁定经验证的精确依赖版本。
+- **密钥零托管**：本仓库不包含任何个人 API Key、钱包私钥、交易所凭证、浏览器 Cookie 或服务器 IP；运行时密钥仅保存在本地 `data/terminal_secrets.json`（权限 `0600`），默认被 `.gitignore` 严格忽略。实盘接入时 Hyperliquid 请使用**无提币权限的 Agent Wallet**，Binance / OKX 请关闭提币并绑定 IP 白名单。
 
 ## 风险免责声明
 

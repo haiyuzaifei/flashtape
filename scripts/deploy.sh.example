@@ -10,8 +10,8 @@ set -euo pipefail
 #
 # 安全与轻量特性：
 #   1. 仅安装精简纯异步依赖（无 pandas/numpy），常驻内存 < 95MB，适配 1C1G 云主机；
-#   2. 服务仅监听 127.0.0.1:8799 + 内置签名 Cookie 密码锁 + cloudflared 出站 HTTPS/WSS 隧道，0 公网端口暴露；
-#   3. 若本机 ~/.env 含有 GEMINI_API_KEY，可通过 SSH stdin 静默同步（零明文回显）；
+#   2. 服务仅监听 127.0.0.1:8799 + 内置签名 Cookie 密码锁 + 防爆破限流 + cloudflared 出站 HTTPS/WSS 隧道，0 公网端口暴露；
+#   3. 绝不自动读取或上传本机 ~/.env 密钥（如需 AI 研判请在 Web「设置」页手动填入）；
 #   4. scripts/deploy.sh 已被 .gitignore 忽略，避免提交个人主机信息。
 
 HOST="${1:-${DEPLOY_HOST:-}}"
@@ -59,17 +59,9 @@ ssh "${SSH_OPTS[@]}" "${HOST}" "
   fi
 "
 
-echo "==> [3/5] 初始化远端密码锁（权限 0600）与可选 LLM Key 同步"
-LOCAL_GM_KEY=""
-if [ -f "${HOME}/.env" ]; then
-  LOCAL_GM_KEY="$(grep -E '^(export )?GEMINI_API_KEY=' "${HOME}/.env" | tail -n 1 | cut -d'=' -f2- | tr -d '\"'"'"' \r' || true)"
-fi
-
-if [ -n "${LOCAL_GM_KEY}" ]; then
-  printf '%s' "${LOCAL_GM_KEY}" | ssh "${SSH_OPTS[@]}" "${HOST}" "${REMOTE_DIR}/.venv/bin/python -c \"import json, os, secrets, sys; from pathlib import Path; gm_key = sys.stdin.read().strip(); p = Path('${REMOTE_DIR}/data/terminal_secrets.json'); data = json.loads(p.read_text('utf-8')) if p.exists() else {}; pw = str(data.get('auth_password') or '').strip(); alpha = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; new_pw = '' if pw else ''.join(secrets.choice(alpha) for _ in range(16)); data['auth_password'] = pw or new_pw; print('EXISTING_PASSWORD_KEPT' if pw else 'GENERATED_NEW_PASSWORD: ' + new_pw); data['session_secret'] = str(data.get('session_secret') or '').strip() or secrets.token_hex(32); data.update({'llm_api_key': gm_key, 'llm_base_url': data.get('llm_base_url') or 'https://generativelanguage.googleapis.com/v1beta/openai'}) if gm_key else None; data.setdefault('trade_mode', 'paper'); data.setdefault('daily_max_loss_pct', 3.0); data.setdefault('auto_breakeven_default', True); data.setdefault('poly_alert_pp', 4.0); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(json.dumps(data, ensure_ascii=False, indent=2), 'utf-8'); os.chmod(p, 0o600)\""
-else
-  ssh "${SSH_OPTS[@]}" "${HOST}" "
-    ${REMOTE_DIR}/.venv/bin/python - << 'PY'
+echo "==> [3/5] 初始化远端密码锁（权限 0600，绝不静默上传本机 ~/.env 密钥）"
+ssh "${SSH_OPTS[@]}" "${HOST}" "
+  ${REMOTE_DIR}/.venv/bin/python - << 'PY'
 import json, os, secrets
 from pathlib import Path
 p = Path('${REMOTE_DIR}/data/terminal_secrets.json')
@@ -90,8 +82,7 @@ p.parent.mkdir(parents=True, exist_ok=True)
 p.write_text(json.dumps(data, ensure_ascii=False, indent=2), 'utf-8')
 os.chmod(p, 0o600)
 PY
-  "
-fi
+"
 
 echo "==> [4/5] 配置 systemd 与 Cloudflare Tunnel（支持 Named Tunnel 或 Quick Tunnel）"
 ssh "${SSH_OPTS[@]}" "${HOST}" "

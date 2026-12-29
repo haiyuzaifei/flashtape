@@ -1,2 +1,2 @@
-/* FlashTape V5 ES Module Entry (monolith split into static/js/*.js, zero build step) */
-import "./js/main.js?v=5.3";
+/* FlashTape V5 兼容入口壳：直接转交原生 ES Modules 模块化架构 */
+import "./js/main.js?v=5.4";

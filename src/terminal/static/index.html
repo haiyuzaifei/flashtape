@@ -7,7 +7,19 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="/static/manifest.json" />
   <title>FlashTape · 加密 + 美股工业级新闻磁带与极速执行终端</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5.3" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.4" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem("ft_theme_v1");
+        if (!raw) return;
+        var t = JSON.parse(raw);
+        if (t && t.preset) document.documentElement.dataset.theme = t.preset;
+        if (t && t.cnColors) document.documentElement.dataset.cnColors = "1";
+        if (t && t.fontSize) document.documentElement.style.setProperty("--ui-font-size", t.fontSize + "px");
+      } catch (e) {}
+    })();
+  </script>
   <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -106,6 +118,7 @@
           <span class="mono" id="topEquity">$10,000.00</span>
           <span class="mono upnl-mini" id="topUpnl">+$0.00</span>
         </div>
+        <button class="icon-btn" id="themeBtn" title="切换暗黑 / 亮白皮肤与自定义配色">皮肤</button>
         <button class="icon-btn hide-sm" id="soundToggle" title="高分新闻与成交声音提醒">声音:开</button>
         <button class="mode-pill paper" id="settingsBtn" title="配置交易所 API Key、密码锁、AI 模型与推送">
           <span id="modeLabel">PAPER</span>
@@ -230,6 +243,7 @@
                   <button class="ot-btn" data-ot="TWAP">TWAP</button>
                 </div>
                 <div class="tactic-hint hidden" id="tacticHintBar"></div>
+                <div class="live-mode-banner hidden" id="liveModeBanner"></div>
 
                 <div class="form-row hidden" id="limitPriceRow">
                   <div class="label-row">
@@ -747,6 +761,107 @@
     </div>
   </div>
 
+  <!-- 皮肤与配色自定义工坊弹窗 -->
+  <div class="modal-backdrop hidden" id="themeModal">
+    <div class="modal" style="width:min(520px, 94vw);">
+      <div class="modal-head">
+        <h3>主题皮肤与配色自定义</h3>
+        <button type="button" class="close-x" id="themeClose">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <div class="sub-head" style="margin:-8px -10px 8px;">内置精选皮肤（同步切换全界面与 K 线画布）</div>
+          <div class="theme-grid" id="themePresetGrid">
+            <button type="button" class="theme-card active" data-theme-preset="dark-amber">
+              <div class="theme-swatch-bar">
+                <span style="background:#07080a"></span>
+                <span style="background:#0e1014"></span>
+                <span style="background:#f59e0b"></span>
+                <span style="background:#10b981"></span>
+              </div>
+              <div class="theme-card-title"><span>暗黑工业</span><span class="mono" style="font-size:10px;color:var(--text-muted)">DEFAULT</span></div>
+              <div class="theme-card-desc">深石墨黑 + 琥珀金，适合夜间高频打板</div>
+            </button>
+            <button type="button" class="theme-card" data-theme-preset="light-clean">
+              <div class="theme-swatch-bar">
+                <span style="background:#e9eef5"></span>
+                <span style="background:#ffffff"></span>
+                <span style="background:#d97706"></span>
+                <span style="background:#059669"></span>
+              </div>
+              <div class="theme-card-title"><span>极简亮白</span><span class="mono" style="font-size:10px;color:var(--text-muted)">DAY</span></div>
+              <div class="theme-card-desc">纯白高对比面板，白天/强光环境清爽通透</div>
+            </button>
+            <button type="button" class="theme-card" data-theme-preset="paper-warm">
+              <div class="theme-swatch-bar">
+                <span style="background:#efe9de"></span>
+                <span style="background:#fbf8f2"></span>
+                <span style="background:#b45309"></span>
+                <span style="background:#0f766e"></span>
+              </div>
+              <div class="theme-card-title"><span>护眼暖白</span><span class="mono" style="font-size:10px;color:var(--text-muted)">WARM</span></div>
+              <div class="theme-card-desc">羊皮纸暖白低蓝光，长时间复盘不累眼</div>
+            </button>
+            <button type="button" class="theme-card" data-theme-preset="midnight-cyan">
+              <div class="theme-swatch-bar">
+                <span style="background:#050a14"></span>
+                <span style="background:#0a1220"></span>
+                <span style="background:#06b6d4"></span>
+                <span style="background:#10b981"></span>
+              </div>
+              <div class="theme-card-title"><span>深蓝终端</span><span class="mono" style="font-size:10px;color:var(--text-muted)">QUANT</span></div>
+              <div class="theme-card-desc">深海蓝黑 + 电光青，极客量化冷色调</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head" style="margin:-8px -10px 6px;">自定义配色（实时覆盖当前皮肤，自动持久化）</div>
+          <div class="color-pick-grid">
+            <label class="color-pick-item">
+              <span>主强调色</span>
+              <div class="color-pick-box">
+                <input type="color" id="themeCustomAccent" value="#f59e0b" />
+                <span class="mono" id="themeAccentHex">#f59e0b</span>
+              </div>
+            </label>
+            <label class="color-pick-item">
+              <span>画布底色</span>
+              <div class="color-pick-box">
+                <input type="color" id="themeCustomBg" value="#07080a" />
+                <span class="mono" id="themeBgHex">#07080a</span>
+              </div>
+            </label>
+            <label class="color-pick-item">
+              <span>面板 / K线背景</span>
+              <div class="color-pick-box">
+                <input type="color" id="themeCustomPanel" value="#0e1014" />
+                <span class="mono" id="themePanelHex">#0e1014</span>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head" style="margin:-8px -10px 6px;">涨跌配色习惯与界面密度</div>
+          <div class="theme-seg-row" id="themeColorModeRow">
+            <button type="button" class="theme-seg-btn active" data-cn-mode="0">国际习惯（绿涨红跌）</button>
+            <button type="button" class="theme-seg-btn" data-cn-mode="1">亚洲 / A股（红涨绿跌）</button>
+          </div>
+          <div class="theme-seg-row three" id="themeDensityRow">
+            <button type="button" class="theme-seg-btn" data-font-size="11">紧凑 11px</button>
+            <button type="button" class="theme-seg-btn active" data-font-size="12">标准 12px</button>
+            <button type="button" class="theme-seg-btn" data-font-size="13">舒适 13px</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="action-btn" id="themeResetBtn">恢复默认皮肤</button>
+        <button type="button" class="action-btn primary" id="themeDoneBtn">完成</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 快捷键速查浮层 -->
   <div class="modal-backdrop hidden" id="hotkeyModal">
     <div class="modal" style="width:min(460px, 92vw);">
@@ -768,6 +883,6 @@
   <!-- 全局 Toast 通知 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script type="module" src="/static/js/main.js?v=5.3"></script>
+  <script type="module" src="/static/js/main.js?v=5.4"></script>
 </body>
 </html>

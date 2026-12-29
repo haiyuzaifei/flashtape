@@ -1,4 +1,4 @@
 -r requirements-terminal.txt
 
-# Development & test suite
-pytest>=8.0.0
+# Development & test suite (pinned)
+pytest==9.2.0

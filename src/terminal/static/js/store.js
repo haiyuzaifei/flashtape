@@ -105,6 +105,7 @@ export const hooks = {
   renderBasisPill: () => {},
   updateLiveCandleWithMid: () => {},
   resizeChart: () => {},
+  applyChartTheme: () => {},
   renderHeader: () => {},
   renderPresets: () => {},
   renderOrderbook: () => {},
