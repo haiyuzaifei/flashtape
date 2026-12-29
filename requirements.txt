@@ -1,0 +1,4 @@
+-r requirements-terminal.txt
+
+# Development & test suite
+pytest>=8.0.0

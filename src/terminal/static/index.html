@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0e1014" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <title>FlashTape · 加密 + 美股工业级新闻磁带与极速执行终端</title>
+  <link rel="stylesheet" href="/static/styles.css?v=5.3" />
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <!-- 云端密码锁解锁遮罩层 -->
+  <div class="auth-overlay hidden" id="authOverlay">
+    <form class="auth-card" id="authForm">
+      <div class="brand auth-brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">FLASHTAPE</span>
+        <span class="brand-badge mono">LOCKED</span>
+      </div>
+      <p class="auth-desc">该终端已启用访问保护，请输入访问密码解锁实时磁带流与交易执行台。</p>
+      <input type="password" id="authPasswordInput" placeholder="请输入访问密码" autocomplete="current-password" required />
+      <div class="auth-error hidden" id="authError"></div>
+      <button type="submit" class="action-btn primary full" id="authSubmitBtn">解锁进入工作台</button>
+    </form>
+  </div>
+
+  <div class="terminal-shell">
+    <!-- 顶部工业仪表状态带 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" title="FlashTape 开源新闻磁带与极速执行终端">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">FLASHTAPE</span>
+          <span class="brand-badge mono">TAPE</span>
+        </div>
+
+        <div class="ws-status" id="wsStatus" title="实时推送连接状态与往返延迟">
+          <span class="status-dot" id="wsDot"></span>
+          <span id="wsText">连接中</span>
+          <span class="latency mono" id="wsLatency">--ms</span>
+        </div>
+
+        <div class="venue-switch" id="venueSwitch">
+          <button class="seg-btn active" data-venue="hyperliquid" title="Hyperliquid 链上永续（含 HIP-3 xyz 美股/黄金永续）">HL</button>
+          <button class="seg-btn" data-venue="okx" title="OKX V5 永续合约">OKX</button>
+          <button class="seg-btn" data-venue="binance_perp" title="Binance U本位永续（含加密与美股/黄金永续）">BN永续</button>
+          <button class="seg-btn" data-venue="binance_spot" title="Binance 现货（1x，含加密与股票代币）">BN现货</button>
+          <button class="seg-btn" data-venue="us_stock" title="美股免 Key 官方盘前/盘中/盘后行情 + 一键调取 BN/HL 7×24 永续">美股</button>
+        </div>
+
+        <div class="symbol-picker-wrap">
+          <button class="symbol-trigger" id="symbolTrigger">
+            <span class="sym-name mono" id="headerCoin">BTC</span>
+            <span class="sym-sub mono" id="headerSymbol">BTC-USD</span>
+            <span class="caret">▾</span>
+          </button>
+          <div class="symbol-dropdown hidden" id="symbolDropdown">
+            <input type="text" id="symbolSearch" placeholder="搜 BTC、SOL、NVDA、xyz:TSLA，美股支持回车直查任意代码..." autocomplete="off" />
+            <div class="symbol-list" id="symbolList"></div>
+          </div>
+        </div>
+
+        <!-- 原创布局模式切换器 + 模块换位/复位 -->
+        <div class="layout-switch hide-md" id="layoutSwitch" title="一键切换工作台视图（仍支持全模块自由拖拽换位与缩放）">
+          <button class="lay-btn active" data-layout="tape">打板</button>
+          <button class="lay-btn" data-layout="chart">图表</button>
+          <button class="lay-btn" data-layout="focus">专注</button>
+          <button class="lay-btn lay-tool" id="swapTapeBtn" type="button" title="一键将快讯磁带流切换至左侧 / 右侧（也可直接拖住模块握把互换）">⇄</button>
+          <button class="lay-btn lay-tool" id="resetLayoutBtn" type="button" title="重置所有模块位置与宽高">↺</button>
+        </div>
+      </div>
+
+      <div class="ticker-strip" id="tickerStrip">
+        <div class="ticker-item">
+          <span class="ticker-label">MARK</span>
+          <span class="ticker-val price mono" id="tickerPrice">--</span>
+        </div>
+        <div class="ticker-item">
+          <span class="ticker-label">24H</span>
+          <span class="ticker-val mono" id="tickerChg">--</span>
+        </div>
+        <div class="ticker-item">
+          <span class="ticker-label" id="tickerFundingLabel">FUNDING</span>
+          <span class="ticker-val mono" id="tickerFunding">--</span>
+        </div>
+        <div class="stock-crypto-links hidden" id="stockCryptoLinks" title="该美股在 Binance / Hyperliquid 的 7×24 实时永续直达通道"></div>
+        <div class="ticker-item hide-md">
+          <span class="ticker-label">VOL 24H</span>
+          <span class="ticker-val mono" id="tickerVol">--</span>
+        </div>
+        <div class="ticker-item hide-lg">
+          <span class="ticker-label">OPEN INT</span>
+          <span class="ticker-val mono" id="tickerOi">--</span>
+        </div>
+        <div class="macro-pill hide-md mono" id="macroPill" title="美东时间与交易时段提示">ET --</div>
+        <div class="macro-pill hide-lg mono" id="basisPill" title="Hyperliquid 与 OKX 实时跨所基差">基差 --</div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="cmd-trigger hide-md mono" id="cmdPaletteBtn" title="打开全局极速指令面板 (Cmd/Ctrl+K)">⌘K 指令</button>
+        <button class="icon-btn hide-lg" id="hotkeyHelpBtn" title="键盘快捷键速查">键位</button>
+        <button class="kill-badge hidden" id="killBadge" title="单日亏损熔断已触发，点击可手动解锁">熔断中</button>
+        <div class="acct-mini hide-sm">
+          <span class="mono" id="topEquity">$10,000.00</span>
+          <span class="mono upnl-mini" id="topUpnl">+$0.00</span>
+        </div>
+        <button class="icon-btn hide-sm" id="soundToggle" title="高分新闻与成交声音提醒">声音:开</button>
+        <button class="mode-pill paper" id="settingsBtn" title="配置交易所 API Key、密码锁、AI 模型与推送">
+          <span id="modeLabel">PAPER</span>
+          <span class="sep">|</span>
+          <span>设置</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 全模块化可自由拖拽换位 + 四向无极缩放工作台 -->
+    <main class="workspace" id="workspaceRoot" data-mpane="news" data-layout="tape" data-tape-side="right" data-side-pos="right" data-book-pos="top" data-bottom-pos="bottom">
+      <!-- 主交易核：上【K线 | 分割线 | 盘口&执行】 / 水平分割线 / 下【全宽抽屉】 -->
+      <section class="execution-deck" id="executionDeck">
+        <div class="deck-top" id="deckTop">
+          <!-- K线与结构画布 -->
+          <div class="panel chart-panel" data-dock="chart">
+            <div class="chart-toolbar">
+              <span class="drag-grip" draggable="true" data-drag-dock="chart" title="按住拖动 K线模块 到盘口/快讯/抽屉上可互换位置">⋮⋮</span>
+              <div class="intervals" id="intervalBar">
+                <button class="tf-btn" data-iv="1m">1m</button>
+                <button class="tf-btn" data-iv="5m">5m</button>
+                <button class="tf-btn active" data-iv="15m">15m</button>
+                <button class="tf-btn" data-iv="1h">1h</button>
+                <button class="tf-btn" data-iv="4h">4h</button>
+                <button class="tf-btn" data-iv="1d">1d</button>
+              </div>
+              <div class="chart-toggles">
+                <label class="chk-pill"><input type="checkbox" id="toggleNewsMarkers" checked /> 新闻</label>
+                <label class="chk-pill"><input type="checkbox" id="toggleWhaleMarkers" checked /> 大单</label>
+                <label class="chk-pill"><input type="checkbox" id="toggleVpLines" checked /> 筹码</label>
+                <label class="chk-pill"><input type="checkbox" id="togglePosLines" checked /> 持仓线</label>
+                <label class="chk-pill"><input type="checkbox" id="toggleEma" checked /> EMA</label>
+              </div>
+            </div>
+            <div class="resonance-bar mono" id="resonanceBar">
+              <span>RSI14 <strong id="resRsi">--</strong></span>
+              <span>ATR14 <strong id="resAtr">--</strong></span>
+              <span>VAH <strong class="amber" id="resVah">--</strong></span>
+              <span>POC <strong id="resPoc">--</strong></span>
+              <span>VAL <strong class="green" id="resVal">--</strong></span>
+              <span class="res-label" id="resPosLabel">结构加载中...</span>
+            </div>
+            <div class="chart-stage" id="chartStage">
+              <div id="tvChart" class="tv-chart"></div>
+              <!-- 图表新闻详情浮窗 -->
+              <div class="marker-popover hidden" id="markerPopover">
+                <div class="popover-head">
+                  <span class="badge" id="popScore">--</span>
+                  <span class="pop-src" id="popSource">--</span>
+                  <span class="pop-time mono" id="popTime">--</span>
+                  <button class="close-x" id="popClose">×</button>
+                </div>
+                <div class="pop-title" id="popTitle">--</div>
+                <div class="pop-ai" id="popAi">--</div>
+                <div class="pop-actions">
+                  <a id="popLink" target="_blank" rel="noopener noreferrer" class="pop-link hidden">查看原文 ↗</a>
+                  <button class="pop-btn long" id="popBuyBtn">快捷做多</button>
+                  <button class="pop-btn short" id="popSellBtn">快捷做空</button>
+                  <button class="pop-btn ai" id="popAiBtn">送入 AI</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- K线 ↔ 盘口/下单列 可拖拽竖直分割线 -->
+          <div class="pane-resizer v-resizer side-resizer" id="sideResizer" title="左右拖动调节 K线 与 盘口/下单栏宽度（双击重置）"></div>
+
+          <!-- 紧贴图表的 L2 盘口与极速执行台 -->
+          <div class="exec-side right-col" id="execSide">
+            <div class="panel book-panel" id="bookPanel" data-dock="book">
+              <div class="panel-header compact book-top-head">
+                <div class="dock-title-wrap">
+                  <span class="drag-grip" draggable="true" data-drag-dock="book" title="按住拖动 L2 盘口 到下单栏(上下互换)或 K线/快讯(左右互换)">⋮⋮</span>
+                  <span class="panel-title mono" id="bookPanelTitle">L2 ORDERBOOK</span>
+                </div>
+                <div class="book-head-tools">
+                  <span class="mono spread-text" id="bookSpread">-- bps</span>
+                  <select id="bookGroupSelect" class="book-group-select mono" title="价格聚合粒度">
+                    <option value="0">默认步长</option>
+                  </select>
+                </div>
+              </div>
+              <div class="book-imbalance-wrap" title="前10档买盘与卖盘深度对比">
+                <span class="imb-txt green mono" id="bookBidPct">B 50%</span>
+                <div class="imb-track">
+                  <div class="imb-bid-fill" id="bookImbFill" style="width:50%"></div>
+                </div>
+                <span class="imb-txt red mono" id="bookAskPct">50% A</span>
+              </div>
+              <div class="book-head">
+                <span>PRICE</span>
+                <span class="num" id="bookSizeHeader">SIZE</span>
+                <span class="num book-mode-toggle" id="bookDepthModeBtn" title="点击切换累计深度或单档金额">CUM ($)</span>
+              </div>
+              <div class="book-rows asks" id="bookAsks"></div>
+              <div class="book-mid-bar mono" id="bookMidBar">
+                <span class="book-mid-px" id="bookMid">--</span>
+                <span class="book-mid-spread" id="bookMidSpread">--</span>
+              </div>
+              <div class="book-rows bids" id="bookBids"></div>
+              <div class="tox-bar mono" id="bookToxicityBar">盘口深度评估中...</div>
+            </div>
+
+            <!-- L2 盘口 ↔ 极速下单 可拖拽水平分割线 -->
+            <div class="pane-resizer h-resizer book-resizer" id="bookResizer" title="上下拖动调节 L2 盘口与下单区高度（双击重置）"></div>
+
+            <div class="panel trade-panel" data-dock="trade">
+              <div class="tab-bar right-tabs" id="rightTabs">
+                <span class="drag-grip tab-grip" draggable="true" data-drag-dock="trade" title="按住拖动 下单栏 到 L2 盘口(上下互换)或 K线/快讯(左右互换)">⋮⋮</span>
+                <button class="tab-btn active" data-rtab="order">极速下单</button>
+                <button class="tab-btn" data-rtab="agent">AI 研判 & 报警</button>
+              </div>
+
+              <!-- 下单表单 -->
+              <div class="rtab-pane active" id="rp-order">
+                <div class="order-type-row tactic-grid" id="orderTypeRow">
+                  <button class="ot-btn active" data-ot="MARKET" title="即时吃单">市价</button>
+                  <button class="ot-btn" data-ot="PROTECTED_IOC" title="带最大滑点上限保护，超过阈值自动拦截防追针">保护IOC</button>
+                  <button class="ot-btn" data-ot="PULLBACK_MAKER" title="自动挂15m脉冲0.382回撤位Post-Only限价单，享低费率">回调Maker</button>
+                  <button class="ot-btn" data-ot="SFP_FADE" title="冲高/杀跌衰竭突破颈线才触发反杀">SFP反杀</button>
+                  <button class="ot-btn" data-ot="LIMIT">限价</button>
+                  <button class="ot-btn" data-ot="TWAP">TWAP</button>
+                </div>
+                <div class="tactic-hint hidden" id="tacticHintBar"></div>
+
+                <div class="form-row hidden" id="limitPriceRow">
+                  <div class="label-row">
+                    <label id="limitPriceLabel">委托价格</label>
+                    <button class="link-btn" id="fillMidBtn">填现价</button>
+                  </div>
+                  <input type="number" step="any" id="limitPriceInput" placeholder="留空自动计算战术位，或手填价格" class="mono" />
+                </div>
+
+                <div class="form-row hidden" id="twapOptionsRow">
+                  <div class="two-col">
+                    <div>
+                      <label>时长 (秒)</label>
+                      <input type="number" id="twapDuration" value="60" min="10" max="3600" class="mono" />
+                    </div>
+                    <div>
+                      <label>切片次数</label>
+                      <input type="number" id="twapSlices" value="5" min="2" max="60" class="mono" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="label-row">
+                    <label>名义金额 (USDT)</label>
+                    <span class="muted mono" id="availText">可用 $10,000</span>
+                  </div>
+                  <input type="number" step="any" id="amountInput" value="500" class="mono" />
+                  <div class="preset-grid" id="quickPresetGrid"></div>
+                </div>
+
+                <div class="form-row">
+                  <div class="label-row">
+                    <label>杠杆倍数</label>
+                    <span class="lev-val mono" id="leverageVal">10x</span>
+                  </div>
+                  <input type="range" id="leverageSlider" min="1" max="40" value="10" />
+                </div>
+
+                <div class="form-row two-col">
+                  <div>
+                    <label>止盈 TP %</label>
+                    <input type="number" step="0.1" id="tpPctInput" value="4.0" class="mono" placeholder="留空不设" />
+                  </div>
+                  <div>
+                    <label>止损 SL %</label>
+                    <input type="number" step="0.1" id="slPctInput" value="2.0" class="mono" placeholder="留空不设" />
+                  </div>
+                </div>
+
+                <label class="chk-pill auto-be-row">
+                  <input type="checkbox" id="autoBeChk" checked />
+                  满 1R 自动推保本 + 1.8R 追踪止盈
+                </label>
+
+                <!-- 1% R 以损定仓 -->
+                <div class="risk-box">
+                  <div class="risk-head">
+                    <span>1% R 以损定仓</span>
+                    <button class="link-btn" id="riskToggleBtn">展开计算</button>
+                  </div>
+                  <div class="risk-body hidden" id="riskBody">
+                    <div class="two-col">
+                      <div>
+                        <label>风险 %</label>
+                        <input type="number" step="0.1" id="riskPctInput" value="1.0" class="mono" />
+                      </div>
+                      <div>
+                        <label>止损价 ($)</label>
+                        <input type="number" step="any" id="riskSlPriceInput" class="mono" placeholder="输入止损价" />
+                      </div>
+                    </div>
+                    <button class="action-btn risk-apply" id="riskCalcBtn">计算并填入下单金额</button>
+                    <div class="risk-result mono" id="riskResult"></div>
+                  </div>
+                </div>
+
+                <div class="order-meta mono">
+                  <div><span>预估保证金</span><span id="estMargin">$50.00</span></div>
+                  <div><span>预估多/空强平</span><span id="estLiq">-- / --</span></div>
+                </div>
+
+                <div class="submit-row">
+                  <button class="order-btn long" id="buyBtn">买入 / 做多</button>
+                  <button class="order-btn short" id="sellBtn">卖出 / 做空</button>
+                </div>
+              </div>
+
+              <!-- AI 研判 & 策略报警 -->
+              <div class="rtab-pane" id="rp-agent">
+                <div class="agent-ctx" id="agentCtx">
+                  <span class="ctx-label">上下文：当前币种行情</span>
+                  <button class="close-x hidden" id="agentCtxClear" title="清除选中新闻">×</button>
+                </div>
+                <textarea id="agentQuestion" rows="2" placeholder="输入问题，例如：这条新闻是否已被计价？适合追多还是等回调？"></textarea>
+                <button class="action-btn primary full" id="agentAnalyzeBtn">一键研判（行情 + 筹码 + 快讯）</button>
+                <div class="agent-output" id="agentOutput">点击右侧磁带流中任意快讯的「AI 研判」或直接点击上方按钮，结合实时资金费率、VAH/POC/VAL 与盘口失衡度给出研判。</div>
+
+                <div class="alert-rule-box">
+                  <div class="sub-head">策略报警规则（本地声音 + 弹窗）</div>
+                  <div class="two-col">
+                    <div>
+                      <label>最低分数</label>
+                      <input type="number" id="alertMinScore" value="80" min="50" max="98" class="mono" />
+                    </div>
+                    <div>
+                      <label>关键词（逗号分隔）</label>
+                      <input type="text" id="alertKeywords" placeholder="如 ETF,上币,hack" />
+                    </div>
+                  </div>
+                  <label class="chk-pill mt6"><input type="checkbox" id="alertEnabled" checked /> 启用高分/关键词实时报警</label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 上主区 ↔ 底部多标签抽屉 可拖拽水平分割线 -->
+        <div class="pane-resizer h-resizer bottom-resizer" id="bottomResizer" title="上下拖动调节底部持仓/信号抽屉高度（双击重置）"></div>
+
+        <!-- 底部全宽多标签工作抽屉 -->
+        <div class="panel bottom-panel" data-dock="bottom">
+          <div class="tab-bar" id="bottomTabs">
+            <span class="drag-grip tab-grip" draggable="true" data-drag-dock="bottom" title="按住拖动 持仓/信号抽屉 到上方主区可上下换位">⋮⋮</span>
+            <button class="tab-btn active" data-tab="positions">持仓 <span class="tab-badge mono" id="posBadge">0</span></button>
+            <button class="tab-btn" data-tab="orders">委托&成交 <span class="tab-badge mono" id="ordBadge">0</span></button>
+            <button class="tab-btn" data-tab="twap">TWAP <span class="tab-badge mono" id="twapBadge">0</span></button>
+            <button class="tab-btn" data-tab="wallet">HL 聪明钱</button>
+            <button class="tab-btn" data-tab="review">打板复盘</button>
+            <button class="tab-btn" data-tab="poly">Poly先验 <span class="tab-badge mono" id="polyBadge">0</span></button>
+          </div>
+          <div class="tab-body">
+            <!-- 持仓 -->
+            <div class="tab-pane active" id="pane-positions">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>币种</th>
+                      <th>方向/杠杆</th>
+                      <th class="num">数量</th>
+                      <th class="num">均价</th>
+                      <th class="num">标记价</th>
+                      <th class="num">强平</th>
+                      <th class="num">TP/SL</th>
+                      <th class="num">浮盈(ROE)</th>
+                      <th class="actions-col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="positionsBody">
+                    <tr><td colspan="9" class="empty-cell">暂无持仓，可在快讯磁带卡片一键开单或在极速下单台开仓</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <!-- 委托 & 成交 -->
+            <div class="tab-pane" id="pane-orders">
+              <div class="split-tables">
+                <div>
+                  <div class="sub-head">当前限价挂单</div>
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr><th>时间</th><th>币种</th><th>方向</th><th class="num">委托价</th><th class="num">金额</th><th>操作</th></tr>
+                      </thead>
+                      <tbody id="openOrdersBody">
+                        <tr><td colspan="6" class="empty-cell">暂无挂单</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div class="sub-head">最近成交记录</div>
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr><th>时间</th><th>币种</th><th>动作</th><th class="num">成交价</th><th class="num">金额</th><th class="num">已实现盈亏</th></tr>
+                      </thead>
+                      <tbody id="fillsBody">
+                        <tr><td colspan="6" class="empty-cell">暂无成交</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <!-- TWAP 拆单 -->
+            <div class="tab-pane" id="pane-twap">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>币种</th><th>方向</th><th class="num">总金额</th><th class="num">已执行</th>
+                      <th>进度</th><th>时长/间隔</th><th>状态</th><th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="twapBody">
+                    <tr><td colspan="8" class="empty-cell">暂无 TWAP 拆单任务</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <!-- Hyperliquid 聪明钱监控 -->
+            <div class="tab-pane" id="pane-wallet">
+              <div class="wallet-bar">
+                <input type="text" id="walletAddrInput" placeholder="输入任意 Hyperliquid 0x 钱包地址（42位）实时透视仓位..." />
+                <button class="action-btn primary" id="walletQueryBtn">查询链上仓位</button>
+                <span class="wallet-summary mono" id="walletSummary"></span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>币种</th><th>方向 / 杠杆</th><th class="num">数量</th>
+                      <th class="num">名义价值</th><th class="num">开仓均价</th>
+                      <th class="num">强平价</th><th class="num">浮盈 (ROE)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="walletBody">
+                    <tr><td colspan="7" class="empty-cell">支持直连 Hyperliquid 公开账本查询任意大户 / 聪明钱实时仓位</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <!-- 打板复盘账本 -->
+            <div class="tab-pane" id="pane-review">
+              <div class="review-wrap" id="reviewWrap">
+                <div class="review-grid">
+                  <div class="stat-card"><span class="stat-k">平仓总笔数</span><strong class="mono" id="rvTotal">0</strong></div>
+                  <div class="stat-card"><span class="stat-k">胜率</span><strong class="mono" id="rvWinRate">0%</strong></div>
+                  <div class="stat-card"><span class="stat-k">盈亏因子</span><strong class="mono" id="rvPf">0.00</strong></div>
+                  <div class="stat-card"><span class="stat-k">总净盈亏</span><strong class="mono" id="rvNetPnl">$0.00</strong></div>
+                  <div class="stat-card"><span class="stat-k">新闻驱动单</span><strong class="mono" id="rvNewsStat">0笔 · $0</strong></div>
+                  <div class="stat-card"><span class="stat-k">纯盘面单</span><strong class="mono" id="rvManualStat">0笔 · $0</strong></div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>事件标签 (成交战绩)</th><th class="num">笔数</th><th class="num">胜率</th><th class="num">净盈亏</th></tr></thead>
+                    <tbody id="rvTagBody"><tr><td colspan="4" class="empty-cell">完成平仓后自动汇总不同快讯类型的真实战绩</td></tr></tbody>
+                  </table>
+                </div>
+                <div class="sub-head" style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;">
+                  <span>SQLite 事件实证自进化榜（事后真实行情追踪）</span>
+                  <span class="mono muted" id="empiricalMeta">已追踪 0 条事件</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>事件标签 / 信源</th>
+                        <th class="num">样本</th>
+                        <th class="num">15m顺向胜率</th>
+                        <th class="num">均5m/15m</th>
+                        <th class="num">均MFE/MAE</th>
+                        <th>自进化策略建议</th>
+                      </tr>
+                    </thead>
+                    <tbody id="empiricalBody">
+                      <tr><td colspan="6" class="empty-cell">SQLite WAL 正在后台持续记录每条实时快讯发生后 +1m/+5m/+15m/+1h 的真实行情轨迹...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <!-- Polymarket 赔率先验异动雷达 -->
+            <div class="tab-pane" id="pane-poly">
+              <div class="poly-bar">
+                <span class="mono muted" id="polyMeta">监控 -- 市场 · 阈值 15m ≥ 4.0pp</span>
+                <span class="mono" id="polyUpdated">尚未扫描</span>
+                <button class="action-btn primary" id="polyRefreshBtn">立即扫描</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>预测事件</th>
+                      <th class="num">YES概率</th>
+                      <th class="num">5m/15m/1h</th>
+                      <th class="num">24h额</th>
+                      <th>映射合约(5m)</th>
+                      <th>先验传导状态</th>
+                      <th class="actions-col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="polyBody">
+                    <tr><td colspan="7" class="empty-cell">正在扫描 Polymarket 高流动性宏观/加密事件赔率...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 可拖拽磁带宽度手柄 -->
+      <div class="pane-resizer v-resizer tape-resizer" id="tapeResizer" title="左右拖动调节快讯磁带流宽度（双击重置）"></div>
+
+      <!-- FlashTape 工业高密度快讯磁带流（支持拖至左侧或右侧） -->
+      <section class="panel news-panel tape-panel" data-dock="tape">
+        <div class="panel-header tape-header">
+          <div class="panel-title-row">
+            <span class="drag-grip" draggable="true" data-drag-dock="tape" title="按住拖动快讯模块到左侧/右侧主区即可左右互换">⋮⋮</span>
+            <span class="tape-live-led" aria-hidden="true"></span>
+            <span class="panel-title mono">LIVE TAPE</span>
+            <span class="count-chip mono" id="newsCount">0</span>
+            <button class="mini-toggle" id="tapeSideBtn" type="button" title="一键将快讯切换至工作台左侧 / 右侧">⇄</button>
+            <button class="mini-toggle" id="quickModeToggle" title="切换卡片快捷按钮为固定金额或动态以损定仓(R)">固定金额</button>
+            <button class="mini-toggle" id="lockCoinBtn" title="仅查看当前 K 线币种的新闻">锁定 <span id="lockCoinLabel">BTC</span></button>
+            <button class="mini-toggle" id="excludePolyBtn" title="在「全部」磁带流与提醒中隐藏 Polymarket 消息（仅当前浏览器生效）">不含Poly</button>
+          </div>
+          <div class="news-controls">
+            <input type="text" class="news-search" id="newsSearch" placeholder="过滤关键词、币种、信源... (j/k 切焦点)" />
+            <div class="filter-row">
+              <div class="chip-group" id="scoreFilter">
+                <button class="chip active" data-score="0">全部</button>
+                <button class="chip" data-score="70">70+</button>
+                <button class="chip" data-score="80">80+</button>
+              </div>
+              <div class="chip-group" id="groupFilter">
+                <button class="chip active" data-group="all">全部</button>
+                <button class="chip" data-group="macro">美股/宏观</button>
+                <button class="chip" data-group="twitter">X</button>
+                <button class="chip" data-group="en_flash">英文</button>
+                <button class="chip" data-group="cn_flash">中文</button>
+                <button class="chip" data-group="poly">先验</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- 悬停阅读防误点锁定条 -->
+        <button type="button" class="tape-freeze-bar hidden mono" id="tapeFreezeBar" title="鼠标悬停在磁带区时自动防跳动，移出或点击立即释放">
+          ⏸ 防误点锁定中 · <span id="tapePendingCount">0</span> 条新快讯（点击展开）
+        </button>
+        <div class="news-feed" id="newsFeed">
+          <div class="empty-state">正在连接 TreeNews / ODaily / PANews 实时磁带流...</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 移动端底部五栏导航（仅窄屏显示） -->
+    <nav class="mobile-nav" id="mobileNav">
+      <button class="mnav-btn active" data-mpane="news"><span>磁带流</span></button>
+      <button class="mnav-btn" data-mpane="chart"><span>K线</span></button>
+      <button class="mnav-btn" data-mpane="order"><span>盘口/下单</span></button>
+      <button class="mnav-btn" data-mpane="positions"><span>持仓</span></button>
+      <button class="mnav-btn" data-mpane="agent"><span>AI研判</span></button>
+    </nav>
+  </div>
+
+  <!-- ⌘K 全局极速指令面板 -->
+  <div class="modal-backdrop hidden" id="cmdPaletteModal">
+    <div class="cmd-palette">
+      <div class="cmd-input-wrap">
+        <span class="cmd-prompt mono">&gt;_</span>
+        <input type="text" id="cmdPaletteInput" class="mono" placeholder="输入币种(BTC/SOL/HYPE) 或指令(打板/图表/专注/OKX/HL/平仓/设置)..." autocomplete="off" />
+        <span class="cmd-esc mono">ESC</span>
+      </div>
+      <div class="cmd-list" id="cmdPaletteList"></div>
+      <div class="cmd-foot mono">
+        <span>↑↓ 选择</span>
+        <span>↵ 执行</span>
+        <span>j/k 焦点快讯</span>
+        <span>Shift+B/S 快速开单</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>终端设置 · 风控、密钥、推送与 AI 配置</h3>
+        <button class="close-x" id="settingsClose">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="two-col">
+          <div class="form-row">
+            <label>交易执行模式</label>
+            <select id="cfgTradeMode">
+              <option value="paper">Paper 本地模拟实盘（默认 · 全通道含美股）</option>
+              <option value="binance_perp">Binance U本位永续（含加密 + 美股永续）</option>
+              <option value="binance_spot">Binance 现货（1x Spot）</option>
+              <option value="okx">OKX 实盘 / 模拟盘（V5 API）</option>
+              <option value="hyperliquid">Hyperliquid 链上非托管（含 xyz 美股永续）</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>单日亏损熔断阈值 %（0=关闭）</label>
+            <input type="number" step="0.5" min="0" max="50" id="cfgMaxLossPct" class="mono" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>快捷金额预设（4 档 USDT）</label>
+          <div class="four-col">
+            <input type="number" id="cfgQa0" class="mono" />
+            <input type="number" id="cfgQa1" class="mono" />
+            <input type="number" id="cfgQa2" class="mono" />
+            <input type="number" id="cfgQa3" class="mono" />
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head">安全访问密码 & Telegram 高分推送</div>
+          <div class="two-col">
+            <input type="password" id="cfgAuthPw" placeholder="云端访问密码（留空不改）" />
+            <input type="number" id="cfgTgMinScore" placeholder="TG推送最低分 (默认80)" class="mono" />
+          </div>
+          <div class="two-col mt6">
+            <input type="password" id="cfgTgToken" placeholder="Telegram Bot Token" />
+            <input type="text" id="cfgTgChatId" placeholder="Telegram Chat ID" />
+          </div>
+          <div class="hint" id="cfgSecStatus">未设置密码时免密访问（建议公网部署时务必开启）</div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head">Binance API（U本位永续 + 现货通用，留空保持不变）</div>
+          <div class="two-col">
+            <input type="text" id="cfgBnKey" placeholder="Binance API Key" />
+            <input type="password" id="cfgBnSecret" placeholder="Binance Secret Key" />
+          </div>
+          <div class="two-col mt6">
+            <input type="text" id="cfgBnFapiUrl" placeholder="合约端点 (默认 https://fapi.binance.com)" />
+            <label class="chk-pill"><input type="checkbox" id="cfgBnTestnet" checked /> 测试网模式 (Testnet)</label>
+          </div>
+          <div class="hint" id="cfgBnStatus">状态：未配置（仅开读取+交易权限，关闭提币并绑定 IP）</div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head">OKX V5 API（留空保持不变）</div>
+          <div class="two-col">
+            <input type="text" id="cfgOkxKey" placeholder="API Key" />
+            <input type="password" id="cfgOkxSecret" placeholder="Secret Key" />
+          </div>
+          <div class="two-col mt6">
+            <input type="password" id="cfgOkxPass" placeholder="Passphrase" />
+            <label class="chk-pill"><input type="checkbox" id="cfgOkxSim" checked /> 模拟盘 (x-simulated-trading)</label>
+          </div>
+          <div class="hint" id="cfgOkxStatus">状态：未配置</div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head">Hyperliquid 链上连接（免托管）</div>
+          <input type="text" id="cfgHlAddr" placeholder="主钱包地址 (0x...)" />
+          <input type="password" id="cfgHlAgentPk" class="mt6" placeholder="Agent Wallet 私钥（仅签名下单，无提币权限）" />
+          <div class="hint" id="cfgHlStatus">状态：未配置</div>
+        </div>
+
+        <div class="modal-section">
+          <div class="sub-head">AI 语义打分与解读（支持任意 OpenAI 兼容接口 / Gemini / DeepSeek / 百炼）</div>
+          <div class="preset-mini-row">
+            <button type="button" class="row-btn" id="presetGeminiBtn">Gemini 2.5 Flash</button>
+            <button type="button" class="row-btn" id="presetOpenaiBtn">OpenAI GPT-4o-mini</button>
+            <button type="button" class="row-btn" id="presetBailianBtn">阿里云百炼</button>
+            <button type="button" class="row-btn warn" id="testLlmBtn">测试 AI 连通性</button>
+          </div>
+          <input type="text" id="cfgLlmUrl" class="mt6" placeholder="Base URL，如 https://generativelanguage.googleapis.com/v1beta/openai" />
+          <div class="two-col mt6">
+            <input type="text" id="cfgLlmModel" placeholder="模型名，如 gemini-2.5-flash / gpt-4o-mini / deepseek-chat" />
+            <input type="password" id="cfgLlmKey" placeholder="API Key（留空保持不变）" />
+          </div>
+          <div class="two-col mt6">
+            <label class="muted" style="align-self:center">Polymarket 15m 异动报警阈值 (pp)</label>
+            <input type="number" step="0.5" min="1" max="30" id="cfgPolyAlertPp" class="mono" />
+          </div>
+          <label class="chk-pill mt6">
+            <input type="checkbox" id="cfgExcludePolyChk" />
+            在「全部」快讯流与声音提醒中隐藏 Polymarket（仅当前浏览器生效）
+          </label>
+          <div class="two-col mt6">
+            <label class="muted" style="align-self:center">保护IOC 最大允许滑点 (bps)</label>
+            <input type="number" step="1" min="3" max="200" id="cfgMaxSlipBps" class="mono" placeholder="默认 25" />
+          </div>
+          <label class="chk-pill mt6">
+            <input type="checkbox" id="cfgTiltGuardChk" />
+            启用连损冷静保护（默认关闭；仅手动勾选后连损2笔暂停开新仓45分钟）
+          </label>
+          <div class="hint" id="cfgLlmStatus">未配置时默认使用毫秒级辟谣感知本地规则引擎（$0）</div>
+          <div class="llm-test-msg hidden" id="llmTestMsg"></div>
+        </div>
+
+        <div class="modal-section row-between">
+          <span class="hint">重置本地 Paper 模拟盘账户为 $10,000（清空持仓/历史）：</span>
+          <button class="action-btn danger" id="resetPaperBtn">重置模拟盘</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="action-btn" id="settingsCancel">取消</button>
+        <button class="action-btn primary" id="settingsSave">保存并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改 TP/SL 弹窗 -->
+  <div class="modal-backdrop hidden" id="tpslModal">
+    <div class="modal small">
+      <div class="modal-head">
+        <h3 id="tpslTitle">修改止盈 / 止损</h3>
+        <button class="close-x" id="tpslClose">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>止盈触发价 TP ($)（留空清除）</label>
+          <input type="number" step="any" id="tpslTpInput" class="mono" />
+        </div>
+        <div class="form-row">
+          <label>止损触发价 SL ($)（留空清除）</label>
+          <input type="number" step="any" id="tpslSlInput" class="mono" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="action-btn" id="tpslCancel">取消</button>
+        <button class="action-btn primary" id="tpslSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快捷键速查浮层 -->
+  <div class="modal-backdrop hidden" id="hotkeyModal">
+    <div class="modal" style="width:min(460px, 92vw);">
+      <div class="modal-head">
+        <h3>全键盘反射操作速查</h3>
+        <button type="button" class="close-x" id="hotkeyClose">×</button>
+      </div>
+      <div class="modal-body mono" style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+        <div style="display:flex;justify-content:space-between;"><span>Cmd/Ctrl+K</span><span>打开全局极速指令面板（搜币/布局/平仓）</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>/</span><span>瞬时搜币与切盘</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>[ / ] 或 k / j</span><span>上下切焦点快讯并联动 K 线</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>1 / 2 / 3 / 4</span><span>一键填入第 1~4 档预设金额</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>Shift + B / Shift + S</span><span>按当前执行台战术一键做多/做空</span></div>
+        <div style="display:flex;justify-content:space-between;"><span>b / r / x</span><span>推保本 / 2x 原子反手 / 市价全平</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局 Toast 通知 -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script type="module" src="/static/js/main.js?v=5.3"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*secrets*.json
+*cookies*
+cookies.txt
+
+# Runtime data, databases, logs & cached media
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+tunnel.log
+scripts/deploy.sh

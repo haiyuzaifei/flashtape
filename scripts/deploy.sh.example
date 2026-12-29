@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# FlashTape Local V2 — 通用 Linux VPS 轻量安全部署模板
+# 用法：
+#   cp scripts/deploy.sh.example scripts/deploy.sh
+#   DEPLOY_HOST="user@your-server-ip" ./scripts/deploy.sh
+# 或通过第一个参数传入目标主机：
+#   ./scripts/deploy.sh user@your-server-ip
+#
+# 安全与轻量特性：
+#   1. 仅安装精简纯异步依赖（无 pandas/numpy），常驻内存 < 95MB，适配 1C1G 云主机；
+#   2. 服务仅监听 127.0.0.1:8799 + 内置签名 Cookie 密码锁 + cloudflared 出站 HTTPS/WSS 隧道，0 公网端口暴露；
+#   3. 若本机 ~/.env 含有 GEMINI_API_KEY，可通过 SSH stdin 静默同步（零明文回显）；
+#   4. scripts/deploy.sh 已被 .gitignore 忽略，避免提交个人主机信息。
+
+HOST="${1:-${DEPLOY_HOST:-}}"
+if [ -z "${HOST}" ]; then
+  echo "Usage: DEPLOY_HOST=user@your-server-ip $0  OR  $0 user@your-server-ip" >&2
+  exit 1
+fi
+
+REMOTE_USER="${DEPLOY_USER:-${HOST%@*}}"
+REMOTE_DIR="${DEPLOY_DIR:-/home/${REMOTE_USER}/flashtape-terminal}"
+APP_PORT="${DEPLOY_PORT:-8799}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SSH_OPTS=(
+  -o BatchMode=yes
+  -o GSSAPIAuthentication=no
+  -o ControlMaster=auto
+  -o "ControlPath=/tmp/ft-ssh-%C"
+  -o ControlPersist=120
+)
+RSYNC_SSH="ssh ${SSH_OPTS[*]}"
+
+echo "==> [1/5] 同步精简 FlashTape 终端代码到 ${HOST}:${REMOTE_DIR}"
+ssh -O check "${SSH_OPTS[@]}" "${HOST}" 2>/dev/null || rm -f /tmp/ft-ssh-*
+ssh "${SSH_OPTS[@]}" "${HOST}" "mkdir -p ${REMOTE_DIR}/src ${REMOTE_DIR}/data"
+rsync -az --delete \
+  -e "${RSYNC_SSH}" \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
+  --exclude '.DS_Store' \
+  "${SCRIPT_DIR}/src/terminal/" "${HOST}:${REMOTE_DIR}/src/terminal/"
+rsync -az -e "${RSYNC_SSH}" "${SCRIPT_DIR}/run_terminal.py" "${HOST}:${REMOTE_DIR}/run_terminal.py"
+rsync -az -e "${RSYNC_SSH}" "${SCRIPT_DIR}/requirements-terminal.txt" "${HOST}:${REMOTE_DIR}/requirements-terminal.txt"
+ssh "${SSH_OPTS[@]}" "${HOST}" "touch ${REMOTE_DIR}/src/__init__.py"
+
+echo "==> [2/5] 创建/校验轻量 Python 虚拟环境与依赖"
+ssh "${SSH_OPTS[@]}" "${HOST}" "
+  set -e
+  cd ${REMOTE_DIR}
+  if [ ! -d .venv ]; then
+    python3 -m venv .venv
+    .venv/bin/pip install --quiet --upgrade pip
+  fi
+  if ! .venv/bin/python -c 'import fastapi, uvicorn, websockets, httpx, hyperliquid, eth_account' >/dev/null 2>&1; then
+    .venv/bin/pip install --quiet -r requirements-terminal.txt
+  fi
+"
+
+echo "==> [3/5] 初始化远端密码锁（权限 0600）与可选 LLM Key 同步"
+LOCAL_GM_KEY=""
+if [ -f "${HOME}/.env" ]; then
+  LOCAL_GM_KEY="$(grep -E '^(export )?GEMINI_API_KEY=' "${HOME}/.env" | tail -n 1 | cut -d'=' -f2- | tr -d '\"'"'"' \r' || true)"
+fi
+
+if [ -n "${LOCAL_GM_KEY}" ]; then
+  printf '%s' "${LOCAL_GM_KEY}" | ssh "${SSH_OPTS[@]}" "${HOST}" "${REMOTE_DIR}/.venv/bin/python -c \"import json, os, secrets, sys; from pathlib import Path; gm_key = sys.stdin.read().strip(); p = Path('${REMOTE_DIR}/data/terminal_secrets.json'); data = json.loads(p.read_text('utf-8')) if p.exists() else {}; pw = str(data.get('auth_password') or '').strip(); alpha = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; new_pw = '' if pw else ''.join(secrets.choice(alpha) for _ in range(16)); data['auth_password'] = pw or new_pw; print('EXISTING_PASSWORD_KEPT' if pw else 'GENERATED_NEW_PASSWORD: ' + new_pw); data['session_secret'] = str(data.get('session_secret') or '').strip() or secrets.token_hex(32); data.update({'llm_api_key': gm_key, 'llm_base_url': data.get('llm_base_url') or 'https://generativelanguage.googleapis.com/v1beta/openai'}) if gm_key else None; data.setdefault('trade_mode', 'paper'); data.setdefault('daily_max_loss_pct', 3.0); data.setdefault('auto_breakeven_default', True); data.setdefault('poly_alert_pp', 4.0); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(json.dumps(data, ensure_ascii=False, indent=2), 'utf-8'); os.chmod(p, 0o600)\""
+else
+  ssh "${SSH_OPTS[@]}" "${HOST}" "
+    ${REMOTE_DIR}/.venv/bin/python - << 'PY'
+import json, os, secrets
+from pathlib import Path
+p = Path('${REMOTE_DIR}/data/terminal_secrets.json')
+data = json.loads(p.read_text('utf-8')) if p.exists() else {}
+if not str(data.get('auth_password') or '').strip():
+    alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    data['auth_password'] = ''.join(secrets.choice(alphabet) for _ in range(16))
+    print('GENERATED_NEW_PASSWORD:', data['auth_password'])
+else:
+    print('EXISTING_PASSWORD_KEPT')
+if not str(data.get('session_secret') or '').strip():
+    data['session_secret'] = secrets.token_hex(32)
+data.setdefault('trade_mode', 'paper')
+data.setdefault('daily_max_loss_pct', 3.0)
+data.setdefault('auto_breakeven_default', True)
+data.setdefault('poly_alert_pp', 4.0)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps(data, ensure_ascii=False, indent=2), 'utf-8')
+os.chmod(p, 0o600)
+PY
+  "
+fi
+
+echo "==> [4/5] 配置 systemd 与 Cloudflare Tunnel（支持 Named Tunnel 或 Quick Tunnel）"
+ssh "${SSH_OPTS[@]}" "${HOST}" "
+  set -e
+  if ! command -v cloudflared >/dev/null 2>&1; then
+    echo 'Downloading cloudflared-linux-amd64...'
+    curl -sSL --fail -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+    sudo install -m 755 /tmp/cloudflared /usr/local/bin/cloudflared
+    rm -f /tmp/cloudflared
+  fi
+
+  sudo tee /etc/systemd/system/flashtape-terminal.service >/dev/null << UNIT
+[Unit]
+Description=FlashTape Local V2 News Trading Terminal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${REMOTE_USER}
+WorkingDirectory=${REMOTE_DIR}
+Environment=PYTHONPATH=${REMOTE_DIR}
+ExecStart=${REMOTE_DIR}/.venv/bin/python run_terminal.py --host 127.0.0.1 --port ${APP_PORT}
+Restart=always
+RestartSec=1
+MemoryMax=320M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+  CF_TOKEN=''
+  if [ -f ${REMOTE_DIR}/data/cf_tunnel_token ]; then
+    CF_TOKEN=\"\$(tr -d ' \r\n' < ${REMOTE_DIR}/data/cf_tunnel_token)\"
+  fi
+  if [ -n \"\${CF_TOKEN}\" ]; then
+    sudo tee /etc/systemd/system/flashtape-tunnel.service >/dev/null << UNIT
+[Unit]
+Description=Cloudflare Named Tunnel (QUIC) for FlashTape Terminal
+After=network-online.target flashtape-terminal.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${REMOTE_USER}
+ExecStart=/bin/sh -c \"exec /usr/local/bin/cloudflared tunnel --no-autoupdate --protocol quic --edge-ip-version 4 run --token \\\$(cat ${REMOTE_DIR}/data/cf_tunnel_token) > ${REMOTE_DIR}/tunnel.log 2>&1\"
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  else
+    sudo tee /etc/systemd/system/flashtape-tunnel.service >/dev/null << UNIT
+[Unit]
+Description=Cloudflare Quick Tunnel for FlashTape Terminal
+After=network-online.target flashtape-terminal.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${REMOTE_USER}
+ExecStart=/bin/sh -c \"exec /usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:${APP_PORT} > ${REMOTE_DIR}/tunnel.log 2>&1\"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  fi
+
+  sudo systemctl daemon-reload
+  sudo systemctl enable flashtape-terminal.service flashtape-tunnel.service >/dev/null
+  sudo systemctl restart flashtape-terminal.service
+
+  if [ -n \"\${CF_TOKEN}\" ]; then
+    sudo systemctl restart flashtape-tunnel.service
+    sleep 4
+  elif sudo systemctl is-active --quiet flashtape-tunnel.service && grep -qE 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' ${REMOTE_DIR}/tunnel.log 2>/dev/null; then
+    echo 'TUNNEL_KEPT_RUNNING_DOMAIN_UNCHANGED'
+  else
+    sudo systemctl restart flashtape-tunnel.service
+    sleep 6
+  fi
+  sleep 3
+"
+
+echo "==> [5/5] 检查健康状态与隧道地址"
+ssh "${SSH_OPTS[@]}" "${HOST}" "
+  echo \"flashtape-terminal: \$(systemctl is-active flashtape-terminal.service)\"
+  echo \"flashtape-tunnel: \$(systemctl is-active flashtape-tunnel.service)\"
+  free -m | head -n 3
+  grep -oE 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' ${REMOTE_DIR}/tunnel.log | tail -n 1 || echo 'NAMED_TUNNEL_OR_URL_PENDING'
+"

@@ -1,0 +1,9 @@
+{
+  "name": "FlashTape Local V2 交易终端",
+  "short_name": "FlashTape",
+  "start_url": "/trade",
+  "display": "standalone",
+  "background_color": "#0b0e14",
+  "theme_color": "#11161f",
+  "orientation": "any"
+}
