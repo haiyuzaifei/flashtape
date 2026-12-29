@@ -40,6 +40,7 @@ export const state = {
   orderType: "MARKET",
   lockCoin: false,
   excludePoly: localStorage.getItem("nl_exclude_poly") === "1",
+  excludeSmartMoney: localStorage.getItem("nl_exclude_sm") === "1",
   minScore: 0,
   sourceGroup: "all",
   searchQuery: "",
@@ -93,6 +94,8 @@ export const state = {
   accountRafId: 0,
   cmdActiveIdx: 0,
   cmdResults: [],
+  smartMoneyOverlay: null,
+  smFocusAddress: "",
 };
 
 /* 跨模块解耦回调注册表（零循环依赖） */
@@ -102,6 +105,10 @@ export const hooks = {
   renderChartData: () => {},
   renderChartMarkers: () => {},
   renderPositionLines: () => {},
+  renderSmartMoneyLines: () => {},
+  renderCoinSpotlight: () => {},
+  onSmartMoneyAlert: () => {},
+  openSmartMoneyTab: () => {},
   renderBasisPill: () => {},
   updateLiveCandleWithMid: () => {},
   resizeChart: () => {},
@@ -182,6 +189,10 @@ export function makeClientOid(prefix = "ord") {
 
 export function isPolyNewsItem(n) {
   return Boolean(n && (n.source_group === "poly" || n.source === "Polymarket"));
+}
+
+export function isSmartMoneyNewsItem(n) {
+  return Boolean(n && n.source_group === "smart_money");
 }
 
 /**

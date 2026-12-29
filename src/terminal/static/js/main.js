@@ -15,7 +15,7 @@ import {
   toast,
   unpackBookPayload,
   updateMacroClock,
-} from "./store.js?v=5.5";
+} from "./store.js?v=5.6";
 import {
   applyChartTheme,
   getChartInstance,
@@ -24,16 +24,17 @@ import {
   renderChartData,
   renderChartMarkers,
   renderPositionLines,
+  renderSmartMoneyLines,
   renderVpLines,
   resizeChart,
   updateLiveCandleWithMid,
-} from "./chart.js?v=5.5";
+} from "./chart.js?v=5.6";
 import {
   releaseTapeFreeze,
   renderNewsFeed,
   syncExcludePolyUI,
   updateTapeFreezeBar,
-} from "./tape.js?v=5.5";
+} from "./tape.js?v=5.6";
 import {
   checkAlertRule,
   pollCandlesLight,
@@ -57,7 +58,7 @@ import {
   switchMarket,
   updateAgentContextLabel,
   updateOrderEstimates,
-} from "./order.js?v=5.5";
+} from "./order.js?v=5.6";
 import {
   bindLayoutAndPalette,
   bindThemeWorkshop,
@@ -65,8 +66,16 @@ import {
   openSettingsModal,
   switchRightTab,
   syncMobileNav,
-} from "./layout.js?v=5.5";
-import { connectWS } from "./ws.js?v=5.5";
+} from "./layout.js?v=5.6";
+import {
+  initSmartMoneyUI,
+  onSmartMoneyAlert,
+  openSmartMoneyTab,
+  refreshSmartMoneyTab,
+  renderCoinSpotlight,
+  syncExcludeSmUI,
+} from "./smart_money.js?v=5.6";
+import { connectWS } from "./ws.js?v=5.6";
 
 Object.assign(hooks, {
   renderNewsFeed,
@@ -74,6 +83,10 @@ Object.assign(hooks, {
   renderChartData,
   renderChartMarkers,
   renderPositionLines,
+  renderSmartMoneyLines,
+  renderCoinSpotlight,
+  onSmartMoneyAlert,
+  openSmartMoneyTab,
   renderBasisPill,
   updateLiveCandleWithMid,
   resizeChart,
@@ -200,6 +213,29 @@ async function bindEvents() {
   if ($("cfgExcludePolyChk")) {
     $("cfgExcludePolyChk").onchange = (e) => applyExcludePoly(Boolean(e.target.checked), true);
   }
+  const applyExcludeSm = (enabled, notify = true) => {
+    state.excludeSmartMoney = Boolean(enabled);
+    localStorage.setItem("nl_exclude_sm", state.excludeSmartMoney ? "1" : "0");
+    if (state.excludeSmartMoney && state.sourceGroup === "smart_money") {
+      state.sourceGroup = "all";
+      document.querySelectorAll("#groupFilter .chip").forEach((x) => x.classList.toggle("active", x.dataset.group === "all"));
+    }
+    syncExcludeSmUI();
+    renderNewsFeed();
+    renderChartMarkers();
+    if (notify) {
+      toast(
+        state.excludeSmartMoney
+          ? "已从全部快讯中隐藏聪明钱异动（仅当前浏览器生效）"
+          : "已恢复在全部快讯中显示聪明钱异动",
+        "info"
+      );
+    }
+  };
+  syncExcludeSmUI();
+  if ($("excludeSmBtn")) {
+    $("excludeSmBtn").onclick = () => applyExcludeSm(!state.excludeSmartMoney, true);
+  }
   $("newsSearch").oninput = (e) => { state.searchQuery = e.target.value; renderNewsFeed(); };
   document.querySelectorAll("#scoreFilter .chip").forEach((c) => {
     c.onclick = () => {
@@ -226,6 +262,7 @@ async function bindEvents() {
   $("toggleVpLines").onchange = () => renderVpLines();
   window.NL_SWITCH_COIN = (coin) => switchMarket(state.venue, coin, state.interval);
   $("togglePosLines").onchange = () => renderPositionLines();
+  if ($("toggleSmLines")) $("toggleSmLines").onchange = () => renderSmartMoneyLines();
   $("toggleEma").onchange = () => renderChartData(false);
   $("popClose").onclick = () => $("markerPopover").classList.add("hidden");
 
@@ -236,6 +273,7 @@ async function bindEvents() {
       document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${b.dataset.tab}`));
       if (b.dataset.tab === "review") refreshReview();
       if (b.dataset.tab === "poly") refreshPolymarket(false);
+      if (b.dataset.tab === "wallet") refreshSmartMoneyTab();
     };
   });
   document.querySelectorAll("#rightTabs .tab-btn").forEach((b) => {
@@ -298,26 +336,7 @@ async function bindEvents() {
   $("agentCtxClear").onclick = () => { state.selectedNewsId = null; updateAgentContextLabel(null); renderNewsFeed(); };
   $("agentAnalyzeBtn").onclick = runAgentAnalyze;
 
-  $("walletQueryBtn").onclick = async () => {
-    const addr = $("walletAddrInput").value.trim();
-    if (!addr) return toast("请输入 0x 钱包地址", "err");
-    try {
-      const w = await api(`/api/wallet/hl?address=${encodeURIComponent(addr)}`);
-      $("walletSummary").textContent = `总权益 ${fmtUsd(w.account_value)} | 持仓 ${fmtUsd(w.total_notional_usd)} | 可提 ${fmtUsd(w.withdrawable)}`;
-      $("walletBody").innerHTML = w.positions.length ? w.positions.map((p) => {
-        const pnl = Number(p.unrealized_pnl || 0);
-        return `<tr>
-          <td class="mono"><strong>${escapeHtml(p.coin)}</strong></td>
-          <td><span class="badge ${p.side === "LONG" ? "bull" : "bear"} mono">${p.side === "LONG" ? "多" : "空"} ${Number(p.leverage).toFixed(0)}x</span></td>
-          <td class="num mono">${Number(p.size).toFixed(4)}</td>
-          <td class="num mono">${fmtUsd(p.position_value_usd)}</td>
-          <td class="num mono">$${fmtPrice(p.entry_price)}</td>
-          <td class="num mono amber">${p.liquidation_price ? "$" + fmtPrice(p.liquidation_price) : "--"}</td>
-          <td class="num mono ${pnl >= 0 ? "green" : "red"}">${fmtUsd(pnl, true)} (${Number(p.roe_pct).toFixed(1)}%)</td>
-        </tr>`;
-      }).join("") : `<tr><td colspan="7" class="empty-cell">该地址当前无永续合约持仓</td></tr>`;
-    } catch (e) { toast(e.message, "err"); }
-  };
+  initSmartMoneyUI();
 
   $("polyRefreshBtn").onclick = () => refreshPolymarket(true);
   $("presetGeminiBtn").onclick = () => {
@@ -556,12 +575,14 @@ async function startApp() {
     state.structure = data.candles?.structure || {};
     state.whaleTrades = data.whale_trades || [];
     state.news = data.news || [];
+    state.smartMoneyOverlay = data.smart_money_overlay || null;
     state.settings = data.settings || state.settings;
     $("autoBeChk").checked = state.settings.auto_breakeven_default !== false;
     renderPresets();
     renderHeader();
     renderBasisPill(data.basis);
     renderChartData(true);
+    renderCoinSpotlight(state.smartMoneyOverlay);
     renderOrderbook(unpackBookPayload(data.orderbook));
     renderNewsFeed();
     renderAccount(data.account);

@@ -167,11 +167,12 @@ def test_terminal_switch_sw_dockable_layout_and_quantize_bench(tmp_path: Path) -
     with TestClient(app) as client:
         r_sw_js = client.get("/sw.js")
         assert r_sw_js.status_code == 200
-        assert "flashtape-v5-static-5.5" in r_sw_js.text
+        assert "flashtape-v5-static-5.6" in r_sw_js.text
 
         r_trade = client.get("/trade")
         assert r_trade.status_code == 200
-        assert "excludePolyBtn" in r_trade.text and "?v=5.5" in r_trade.text
+        assert "excludePolyBtn" in r_trade.text and "excludeSmBtn" in r_trade.text and "?v=5.6" in r_trade.text
+        assert "toggleSmLines" in r_trade.text and "smSubTabs" in r_trade.text and "smCoinSpotlight" in r_trade.text
         assert "openV4DualImgBtn" not in r_trade.text and "v4ImgModal" not in r_trade.text
         assert "themeBtn" in r_trade.text and "themeModal" in r_trade.text and "light-clean" in r_trade.text
         for token in (
@@ -180,15 +181,18 @@ def test_terminal_switch_sw_dockable_layout_and_quantize_bench(tmp_path: Path) -
         ):
             assert token in r_trade.text
 
-        r_css = client.get("/static/styles.css?v=5.5")
+        r_css = client.get("/static/styles.css?v=5.6")
         assert r_css.status_code == 200
         assert 'data-layout="chart"]' not in r_css.text
         assert 'data-tape-side="left"' in r_css.text
         assert 'data-theme="light-clean"' in r_css.text
 
-        r_static = client.get("/static/js/main.js?v=5.5")
+        r_static = client.get("/static/js/main.js?v=5.6")
         assert r_static.status_code == 200
         assert "immutable" in r_static.headers.get("cache-control", "")
+
+        r_sm_js = client.get("/static/js/smart_money.js?v=5.6")
+        assert r_sm_js.status_code == 200
 
         r_news_ex = client.get("/api/news?exclude_poly=true")
         assert r_news_ex.status_code == 200 and "news" in r_news_ex.json()

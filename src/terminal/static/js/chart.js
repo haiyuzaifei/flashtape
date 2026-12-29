@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — Lightweight Charts K线画布、筹码结构与新闻/大单打点 */
 
-import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, safeUrl, state } from "./store.js?v=5.5";
+import { $, fmtPrice, fmtRelTime, hooks, isPolyNewsItem, isSmartMoneyNewsItem, safeUrl, state } from "./store.js?v=5.6";
 
 let chart = null;
 let candleSeries = null;
@@ -9,6 +9,7 @@ let ema50Series = null;
 let ema200Series = null;
 let activePosLines = [];
 let activeVpLines = [];
+let activeSmLines = [];
 
 function readCssVar(name, fallback) {
   try {
@@ -216,6 +217,7 @@ export function renderChartMarkers(candlesInput) {
   if ($("toggleNewsMarkers")?.checked) {
     const relevant = state.news.filter((n) => {
       if (state.excludePoly && isPolyNewsItem(n)) return false;
+      if (state.excludeSmartMoney && isSmartMoneyNewsItem(n)) return false;
       return (Array.isArray(n.coins) && n.coins.includes(state.coin) && n.score >= 70) || n.score >= 82;
     });
     for (const n of relevant) {
@@ -301,6 +303,29 @@ export function renderPositionLines() {
   add(pos.sl_price, pal.down, 0, pos.breakeven_locked ? "保本/追踪 SL" : "止损 SL");
 }
 
+export function renderSmartMoneyLines() {
+  if (!candleSeries) return;
+  for (const pl of activeSmLines) {
+    try { candleSeries.removePriceLine(pl); } catch (_) {}
+  }
+  activeSmLines = [];
+  if (!$("toggleSmLines")?.checked) return;
+  const ov = state.smartMoneyOverlay;
+  if (!ov || !Array.isArray(ov.lines) || !ov.lines.length) return;
+  for (const ln of ov.lines) {
+    const p = Number(ln.price);
+    if (!Number.isFinite(p) || p <= 0) continue;
+    activeSmLines.push(candleSeries.createPriceLine({
+      price: p,
+      color: ln.color || "#f59e0b",
+      lineWidth: 1,
+      lineStyle: Number.isFinite(Number(ln.style)) ? Number(ln.style) : 2,
+      axisLabelVisible: true,
+      title: String(ln.title || "SM"),
+    }));
+  }
+}
+
 export function renderChartData(fit = false) {
   renderResonanceBar();
   if (!candleSeries || !volumeSeries) return;
@@ -329,6 +354,7 @@ export function renderChartData(fit = false) {
   renderChartMarkers(candles);
   renderVpLines();
   renderPositionLines();
+  renderSmartMoneyLines();
   if (fit && chart) requestAnimationFrame(() => chart && chart.timeScale().fitContent());
 }
 

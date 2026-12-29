@@ -12,6 +12,7 @@ import {
   fmtUsd,
   hooks,
   isPolyNewsItem,
+  isSmartMoneyNewsItem,
   makeClientOid,
   normalizeCoin,
   playChime,
@@ -20,7 +21,7 @@ import {
   toast,
   unpackBookPayload,
   withPendingBtn,
-} from "./store.js?v=5.5";
+} from "./store.js?v=5.6";
 
 export function renderHeader() {
   $("headerCoin").textContent = state.coin;
@@ -1068,9 +1069,11 @@ export async function switchMarket(venue, coin, interval) {
     state.ema200 = sw.candles?.ema200 || [];
     state.structure = sw.candles?.structure || {};
     state.whaleTrades = sw.whale_trades || [];
+    state.smartMoneyOverlay = sw.smart_money_overlay || null;
     hooks.renderBasisPill(sw.basis);
     renderHeader();
     hooks.renderChartData(true);
+    hooks.renderCoinSpotlight(state.smartMoneyOverlay);
     renderOrderbook(unpackBookPayload(sw.orderbook), true);
     if (state.orderType === "LIMIT") $("limitPriceInput").value = state.marketDetail?.price || "";
   } catch (e) {
@@ -1115,6 +1118,7 @@ export async function pollCandlesLight() {
 
 export function checkAlertRule(item) {
   if (state.excludePoly && isPolyNewsItem(item)) return;
+  if (state.excludeSmartMoney && isSmartMoneyNewsItem(item)) return;
   if (!$("alertEnabled").checked) return;
   const minScore = Number($("alertMinScore").value || 80);
   const kws = $("alertKeywords").value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);

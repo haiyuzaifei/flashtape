@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — 全模块化自由拖拽换位、四向无极缩放、三态布局、⌘K 指令面板与设置弹窗 */
 
-import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.5";
+import { $, escapeHtml, fmtPrice, fmtUsd, hooks, state, toast } from "./store.js?v=5.6";
 
 const THEME_STORAGE_KEY = "ft_theme_v1";
 const THEME_PRESET_META = {
@@ -420,6 +420,9 @@ function buildCommandItems(query) {
     { kind: "VENUE", title: "切换频道 -> Binance U本位永续 (BN永续)", sub: "全量加密 + NVDA/TSLA/SPY 美股永续", kw: "bn binance perp futures 币安 永续", run: () => hooks.switchMarket("binance_perp", state.coin, state.interval) },
     { kind: "VENUE", title: "切换频道 -> Binance 现货 (BN现货)", sub: "1x 现货 + 股票代币", kw: "bn binance spot 币安 现货", run: () => hooks.switchMarket("binance_spot", state.coin, state.interval) },
     { kind: "VENUE", title: "切换频道 -> 美股 (US Equities)", sub: "免 Key 盘前/盘中/盘后 + 一键调取 BN/HL 永续", kw: "us stock equities 美股 nvda tsla spy qqq", run: () => hooks.switchMarket("us_stock", state.coin, state.interval) },
+    { kind: "ACTION", title: "打开聪明钱雷达 -> 监控池 & 异动", sub: "HL 自动 Top 5 + 自选大户异动流", kw: "smart money whale hl 聪明钱 大户 监控", run: () => hooks.openSmartMoneyTab("watch") },
+    { kind: "ACTION", title: "打开聪明钱雷达 -> HL 全网盈利榜", sub: "过滤做市商，一键透视与关注", kw: "smart money leaderboard 盈利榜 榜单 hl", run: () => hooks.openSmartMoneyTab("lb") },
+    { kind: "ACTION", title: "打开跨所实盘 -> 带单查询 / 自定义对手盘", sub: "原生 Binance/OKX 公开带单直连与可选兼容聚合源", kw: "compare copy trade leader 跨所 带单 对手盘", run: () => hooks.openSmartMoneyTab("compare") },
     { kind: "ACTION", title: "打开终端设置", sub: "风控 / API Key / AI 模型 / 推送", kw: "settings 设置 配置 ai key", run: () => openSettingsModal() },
     { kind: "ACTION", title: `${state.soundEnabled ? "静音" : "开启"} 声音提醒`, sub: "高分快讯与成交通知音效", kw: "sound 声音 静音", run: () => $("soundToggle")?.click() },
     { kind: "ACTION", title: `一键全平当前币种 (${state.coin})`, sub: "市价 100% 平仓", kw: "close 平仓 全平", run: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "x" })) },

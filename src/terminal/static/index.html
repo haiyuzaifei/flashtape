@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="/static/manifest.json" />
   <title>FlashTape · 加密 + 美股工业级新闻磁带与极速执行终端</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5.5" />
+  <link rel="stylesheet" href="/static/styles.css?v=5.6" />
   <script>
     (function () {
       try {
@@ -150,6 +150,7 @@
                 <label class="chk-pill"><input type="checkbox" id="toggleWhaleMarkers" checked /> 大单</label>
                 <label class="chk-pill"><input type="checkbox" id="toggleVpLines" checked /> 筹码</label>
                 <label class="chk-pill"><input type="checkbox" id="togglePosLines" checked /> 持仓线</label>
+                <label class="chk-pill"><input type="checkbox" id="toggleSmLines" checked /> 聪明钱线</label>
                 <label class="chk-pill"><input type="checkbox" id="toggleEma" checked /> EMA</label>
               </div>
             </div>
@@ -371,7 +372,7 @@
             <button class="tab-btn active" data-tab="positions">持仓 <span class="tab-badge mono" id="posBadge">0</span></button>
             <button class="tab-btn" data-tab="orders">委托&成交 <span class="tab-badge mono" id="ordBadge">0</span></button>
             <button class="tab-btn" data-tab="twap">TWAP <span class="tab-badge mono" id="twapBadge">0</span></button>
-            <button class="tab-btn" data-tab="wallet">HL 聪明钱</button>
+            <button class="tab-btn" data-tab="wallet">聪明钱雷达 <span class="tab-badge mono" id="smBadge">0</span></button>
             <button class="tab-btn" data-tab="review">打板复盘</button>
             <button class="tab-btn" data-tab="poly">Poly先验 <span class="tab-badge mono" id="polyBadge">0</span></button>
           </div>
@@ -446,26 +447,186 @@
                 </table>
               </div>
             </div>
-            <!-- Hyperliquid 聪明钱监控 -->
+            <!-- 聪明钱雷达（HL盈利榜 + 4维透视 + 自动/自选监控池 + 原生跨所带单 & 可选外部对手盘） -->
             <div class="tab-pane" id="pane-wallet">
-              <div class="wallet-bar">
-                <input type="text" id="walletAddrInput" placeholder="输入任意 Hyperliquid 0x 钱包地址（42位）实时透视仓位..." />
-                <button class="action-btn primary" id="walletQueryBtn">查询链上仓位</button>
-                <span class="wallet-summary mono" id="walletSummary"></span>
+              <div class="sm-spotlight" id="smCoinSpotlight"></div>
+              <div class="sm-subbar" id="smSubTabs">
+                <button type="button" class="sm-sub-btn active" data-smtab="watch">监控池 & 异动</button>
+                <button type="button" class="sm-sub-btn" data-smtab="lb">HL 盈利榜</button>
+                <button type="button" class="sm-sub-btn" data-smtab="profile">深度透视</button>
+                <button type="button" class="sm-sub-btn" data-smtab="compare">跨所实盘 / 带单对比</button>
               </div>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>币种</th><th>方向 / 杠杆</th><th class="num">数量</th>
-                      <th class="num">名义价值</th><th class="num">开仓均价</th>
-                      <th class="num">强平价</th><th class="num">浮盈 (ROE)</th>
-                    </tr>
-                  </thead>
-                  <tbody id="walletBody">
-                    <tr><td colspan="7" class="empty-cell">支持直连 Hyperliquid 公开账本查询任意大户 / 聪明钱实时仓位</td></tr>
-                  </tbody>
-                </table>
+
+              <!-- 子页 1：自动 Top + 自选监控池 & 实时异动 -->
+              <div class="sm-sub-pane active" id="sm-pane-watch">
+                <div class="sm-ctrl-bar">
+                  <label class="chk-pill"><input type="checkbox" id="smAutoTopChk" checked /> 自动追Top</label>
+                  <select id="smAutoTopNum" class="sm-sel mono" title="自动追踪的榜单前 N 名非做市大户">
+                    <option value="3">Top 3</option>
+                    <option value="5" selected>Top 5</option>
+                    <option value="8">Top 8</option>
+                  </select>
+                  <label class="sm-inline-lbl mono">异动阈值 $
+                    <input type="number" id="smAlertMinUsd" value="25000" min="1000" step="5000" class="sm-num-inp mono" />
+                  </label>
+                  <input type="text" id="smAddAddrInput" class="sm-addr-inp mono" placeholder="添加 42 位 0x Hyperliquid 地址..." />
+                  <input type="text" id="smAddLabelInput" class="sm-lbl-inp" placeholder="备注名(可选)" />
+                  <button type="button" class="action-btn primary" id="smAddWatchBtn">+ 关注</button>
+                  <button type="button" class="action-btn" id="smRefreshWatchBtn">刷新</button>
+                </div>
+                <div class="sm-split">
+                  <div class="sm-split-left">
+                    <div class="sub-head">活跃监控池（自动 Top + 自选，每 25s 差分扫描）</div>
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>大户 / 地址</th>
+                            <th class="num">净值</th>
+                            <th class="num">持仓名义</th>
+                            <th class="num">仓位/触发单</th>
+                            <th>主仓位（点币种切图）</th>
+                            <th class="actions-col">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody id="smWatchBody">
+                          <tr><td colspan="6" class="empty-cell">正在加载监控池...</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div class="sm-split-right">
+                    <div class="sub-head">实时持仓差分异动（同步推入 Live Tape）</div>
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          <tr><th>时间</th><th>来源 / 交易员</th><th>动作</th><th>币种</th><th class="num">涉及金额</th></tr>
+                        </thead>
+                        <tbody id="smAlertsBody">
+                          <tr><td colspan="5" class="empty-cell">等待监测到大额开仓/加减仓/反手/全平异动...</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 子页 2：HL 全网盈利榜 -->
+              <div class="sm-sub-pane" id="sm-pane-lb">
+                <div class="sm-ctrl-bar">
+                  <select id="smLbWindow" class="sm-sel">
+                    <option value="month" selected>月盈利 (30d)</option>
+                    <option value="week">周盈利 (7d)</option>
+                    <option value="day">日盈利 (24h)</option>
+                    <option value="all">历史总盈利</option>
+                  </select>
+                  <select id="smLbSort" class="sm-sel">
+                    <option value="pnl" selected>按盈亏额</option>
+                    <option value="roi">按收益率</option>
+                    <option value="equity">按账户净值</option>
+                  </select>
+                  <select id="smLbMinEq" class="sm-sel mono">
+                    <option value="10000">净值 ≥ $10k</option>
+                    <option value="50000" selected>净值 ≥ $50k</option>
+                    <option value="250000">净值 ≥ $250k</option>
+                    <option value="1000000">净值 ≥ $1M</option>
+                  </select>
+                  <label class="chk-pill"><input type="checkbox" id="smLbNoMm" checked /> 过滤高频做市</label>
+                  <input type="text" id="smLbSearch" class="sm-addr-inp" placeholder="搜名称或 0x 地址..." />
+                  <button type="button" class="action-btn primary" id="smLbRefreshBtn">强制刷新榜</button>
+                  <span class="mono muted" id="smLbMeta" style="font-size:10px"></span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>交易员 / 地址</th>
+                        <th class="num">净值</th>
+                        <th class="num">周期盈亏</th>
+                        <th class="num">周期ROI</th>
+                        <th class="num">历史总PnL</th>
+                        <th class="num">30d换手</th>
+                        <th class="actions-col">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="smLbBody">
+                      <tr><td colspan="8" class="empty-cell">点击切换至本页自动加载 Hyperliquid 全网主网盈利榜...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- 子页 3：单地址 4 维深度透视 -->
+              <div class="sm-sub-pane" id="sm-pane-profile">
+                <div class="wallet-bar">
+                  <input type="text" id="walletAddrInput" placeholder="输入任意 Hyperliquid 0x 钱包地址（42位）透视主网+xyz仓位、止损触发单与30d胜率..." />
+                  <button type="button" class="action-btn primary" id="walletQueryBtn">4维透视</button>
+                  <button type="button" class="action-btn" id="smProfWatchBtn">+ 加入监控</button>
+                  <button type="button" class="action-btn" id="smProfPinBtn">叠加到K线</button>
+                  <span class="wallet-summary mono" id="walletSummary"></span>
+                </div>
+                <div class="sm-kpi-row" id="smProfStats"></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>币种</th><th>方向 / 杠杆</th><th class="num">数量</th>
+                        <th class="num">名义价值</th><th class="num">开仓均价</th>
+                        <th class="num">强平价</th><th class="num">浮盈 (ROE)</th>
+                        <th class="actions-col">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="walletBody">
+                      <tr><td colspan="8" class="empty-cell">输入 0x 地址或在盈利榜/监控池点击「透视」即可查看主网 + HIP-3(xyz) 实时持仓与挂单</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="sm-split mt6">
+                  <div class="sm-split-left">
+                    <div class="sub-head">活跃限价挂单 & 止盈止损触发单（含预埋防线）</div>
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead><tr><th>币种</th><th>类型</th><th>方向</th><th class="num">触发/挂单价</th><th class="num">金额</th></tr></thead>
+                        <tbody id="smProfOrdersBody"><tr><td colspan="5" class="empty-cell">--</td></tr></tbody>
+                      </table>
+                    </div>
+                  </div>
+                  <div class="sm-split-right">
+                    <div class="sub-head">近期 20 笔成交明细</div>
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead><tr><th>时间</th><th>币种</th><th>动作</th><th class="num">成交价</th><th class="num">金额</th><th class="num">已实现PnL</th></tr></thead>
+                        <tbody id="smProfFillsBody"><tr><td colspan="6" class="empty-cell">--</td></tr></tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 子页 4：原生 Binance/OKX 公开带单直连 + 可选外部对手盘聚合对比 -->
+              <div class="sm-sub-pane" id="sm-pane-compare">
+                <div class="sm-ctrl-bar">
+                  <span class="mono muted" id="smCompareMeta" style="flex:1;font-size:10.5px">支持免 Key 直连 Binance/OKX 公开带单，或填入自定义兼容 JSON 源 URL</span>
+                  <button type="button" class="action-btn primary" id="smCompareRefreshBtn">刷新对比</button>
+                </div>
+                <div id="smCompareClashes" class="sm-clashes-wrap"></div>
+                <div id="smCompareGrid" class="sm-cmp-grid"></div>
+                <div id="smCompareAnalytics" class="sm-ana-grid"></div>
+                <div class="sm-ex-box">
+                  <div class="sm-ctrl-bar">
+                    <span class="sm-ex-title">原生免 Key 跨所带单查询</span>
+                    <select id="smExVenue" class="sm-sel">
+                      <option value="binance_lead">Binance 合约带单 (portfolioId)</option>
+                      <option value="okx_lead">OKX 合约带单 (uniqueCode)</option>
+                    </select>
+                    <input type="text" id="smExTraderId" class="sm-addr-inp mono" placeholder="输入带单员 ID / uniqueCode..." />
+                    <button type="button" class="action-btn primary" id="smExQueryBtn">直连查询</button>
+                    <input type="text" id="smCustomCompareUrl" class="sm-addr-inp mono" placeholder="可选：自定义兼容对手盘 JSON 源 URL" />
+                    <button type="button" class="action-btn" id="smSaveCompareUrlBtn">保存源</button>
+                  </div>
+                  <div id="smExResult" class="sm-ex-result"></div>
+                </div>
               </div>
             </div>
             <!-- 打板复盘账本 -->
@@ -553,6 +714,7 @@
             <button class="mini-toggle" id="quickModeToggle" title="切换卡片快捷按钮为固定金额或动态以损定仓(R)">固定金额</button>
             <button class="mini-toggle" id="lockCoinBtn" title="仅查看当前 K 线币种的新闻">锁定 <span id="lockCoinLabel">BTC</span></button>
             <button class="mini-toggle" id="excludePolyBtn" title="在「全部」磁带流与提醒中隐藏 Polymarket 消息（仅当前浏览器生效）">不含Poly</button>
+            <button class="mini-toggle" id="excludeSmBtn" title="在「全部」磁带流与提醒中隐藏聪明钱持仓异动（仅当前浏览器生效）">不含聪明钱</button>
           </div>
           <div class="news-controls">
             <input type="text" class="news-search" id="newsSearch" placeholder="过滤关键词、币种、信源... (j/k 切焦点)" />
@@ -569,6 +731,7 @@
                 <button class="chip" data-group="en_flash">英文</button>
                 <button class="chip" data-group="cn_flash">中文</button>
                 <button class="chip" data-group="poly">先验</button>
+                <button class="chip" data-group="smart_money">聪明钱</button>
               </div>
             </div>
           </div>
@@ -883,6 +1046,6 @@
   <!-- 全局 Toast 通知 -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <script type="module" src="/static/js/main.js?v=5.5"></script>
+  <script type="module" src="/static/js/main.js?v=5.6"></script>
 </body>
 </html>

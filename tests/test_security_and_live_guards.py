@@ -44,6 +44,7 @@ def test_okx_live_attaches_native_tpsl_decimal_reverse_resting_and_rejects_scode
     async def _run() -> None:
         market = MarketAdapter()
         market.price_ring.ingest_mids({"BTC": "48986.0"})
+        market.get_market_detail = AsyncMock(return_value={"venue": "okx", "coin": "BTC", "price": 48986.0})  # type: ignore[method-assign]
         market.get_okx_instrument_spec = AsyncMock(  # type: ignore[method-assign]
             return_value={"ctVal": 0.01, "lotSz": 0.01, "minSz": 0.01, "tickSz": 0.1}
         )

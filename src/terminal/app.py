@@ -27,6 +27,7 @@ from src.terminal.execution_engine import ExecutionCoordinator, SettingsStore, c
 from src.terminal.market_adapter import HyperliquidLiveStream, MarketAdapter, analyze_orderbook_toxicity
 from src.terminal.news_engine import NewsEngine
 from src.terminal.polymarket_radar import PolymarketRadar
+from src.terminal.smart_money import DEFAULT_WATCH_PATH, SmartMoneyEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -203,6 +204,18 @@ class AgentAnalyzeReq(BaseModel):
     coin: str = "BTC"
     news_id: str | None = None
     question: str = ""
+
+
+class WatchAddReq(BaseModel):
+    address: str
+    label: str = ""
+
+
+class SmartMoneyConfigReq(BaseModel):
+    auto_follow_top: bool | None = None
+    auto_top_count: int | None = None
+    alert_min_usd: float | None = None
+    custom_compare_url: str | None = None
 
 
 class LlmTestReq(BaseModel):
@@ -443,6 +456,9 @@ def create_app(
     settings_path: Path | None = None,
     paper_state_path: Path | None = None,
     alpha_db_path: Path | None = None,
+    watch_path: Path | None = None,
+    default_compare_url: str = "",
+    compare_attribution: str = "",
 ) -> FastAPI:
     hub = ConnectionHub()
     settings = SettingsStore(path=settings_path) if settings_path else SettingsStore()
@@ -486,6 +502,15 @@ def create_app(
     if paper_state_path:
         exec_kwargs["paper_state_path"] = paper_state_path
     executor = ExecutionCoordinator(**exec_kwargs)
+    eff_watch_path = watch_path or ((settings_path.parent / "smart_money_watch.json") if settings_path else DEFAULT_WATCH_PATH)
+    smart_money = SmartMoneyEngine(
+        market_adapter=market,
+        watch_path=eff_watch_path,
+        default_compare_url=default_compare_url,
+        compare_attribution=compare_attribution,
+        on_event=hub.broadcast,
+        on_news_item=news.ingest_external_item,
+    )
 
     prewarm_task: asyncio.Task[Any] | None = None
 
@@ -504,6 +529,7 @@ def create_app(
             await executor.start()
             await hl_stream.start()
             await poly_radar.start()
+            await smart_money.start()
             prewarm_task = asyncio.create_task(_startup_prewarm(), name="hot_prewarm")
         yield
         if start_background_tasks:
@@ -513,6 +539,7 @@ def create_app(
             await hl_stream.stop()
             await executor.stop()
             await news.stop()
+        await smart_money.stop()
         await llm_http.aclose()
         await market.close()
         alpha_store.close()
@@ -528,6 +555,7 @@ def create_app(
     app.state.news = news
     app.state.poly_radar = poly_radar
     app.state.executor = executor
+    app.state.smart_money = smart_money
     app.state.login_limiter = login_limiter
 
     # 全局防 DNS Rebinding (Host 白名单) + 同源防 CSRF + 统一防爆破密码锁中间件 + 智能强缓存头
@@ -652,6 +680,7 @@ def create_app(
             "orderbook": book_res if isinstance(book_res, dict) else {"bids": [], "asks": [], "mid": 0.0, "spread_bps": 0.0},
             "whale_trades": hl_stream.get_whale_trades(c_norm),
             "basis": market.get_cross_venue_basis(c_norm),
+            "smart_money_overlay": smart_money.get_coin_overlay(c_norm),
         }
 
     @app.get("/api/switch")
@@ -698,6 +727,7 @@ def create_app(
                 "empirical": alpha_store.get_empirical_leaderboard(),
             },
             "basis": market.get_cross_venue_basis(c_norm),
+            "smart_money_overlay": smart_money.get_coin_overlay(c_norm),
             "settings": settings.public_view(),
         }
 
@@ -936,6 +966,83 @@ def create_app(
     async def api_wallet_hl(address: str = Query(...)) -> dict[str, Any]:
         try:
             return await market.get_hl_wallet_state(address)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=str(e))
+
+    @app.get("/api/smart-money/leaderboard")
+    async def api_sm_leaderboard(
+        window: str = Query("month"),
+        sort_by: str = Query("pnl"),
+        min_equity: float = Query(50_000.0, ge=0.0),
+        exclude_mm: bool = Query(True),
+        q: str = Query(""),
+        limit: int = Query(50, ge=5, le=120),
+        refresh: int = Query(0),
+    ) -> dict[str, Any]:
+        return await smart_money.get_leaderboard(
+            window=window,
+            sort_by=sort_by,
+            min_equity=min_equity,
+            exclude_mm=exclude_mm,
+            search=q,
+            limit=limit,
+            force=bool(refresh),
+        )
+
+    @app.get("/api/smart-money/watchlist")
+    async def api_sm_watchlist() -> dict[str, Any]:
+        return smart_money.get_watchlist_view()
+
+    async def _warm_watch_profile(addr: str) -> None:
+        try:
+            await smart_money.get_wallet_deep_profile(addr, include_fills=False, force=True)
+        except Exception:
+            pass
+
+    @app.post("/api/smart-money/watchlist")
+    async def api_sm_watchlist_add(req: WatchAddReq) -> dict[str, Any]:
+        try:
+            view = smart_money.add_watch_address(req.address, req.label)
+            if start_background_tasks:
+                asyncio.create_task(_warm_watch_profile(req.address), name="sm_warm_watch")
+            return view
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.delete("/api/smart-money/watchlist")
+    async def api_sm_watchlist_del(address: str = Query(...)) -> dict[str, Any]:
+        return smart_money.remove_watch_address(address)
+
+    @app.post("/api/smart-money/config")
+    async def api_sm_config(req: SmartMoneyConfigReq) -> dict[str, Any]:
+        try:
+            return smart_money.update_config(req.model_dump(exclude_none=True))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/smart-money/profile")
+    async def api_sm_profile(address: str = Query(...), refresh: int = Query(0)) -> dict[str, Any]:
+        try:
+            return await smart_money.get_wallet_deep_profile(address, include_fills=True, force=bool(refresh))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=str(e))
+
+    @app.get("/api/smart-money/coin-overlay")
+    async def api_sm_coin_overlay(coin: str = Query("BTC"), focus_address: str = Query("")) -> dict[str, Any]:
+        return smart_money.get_coin_overlay(coin, focus_address=focus_address)
+
+    @app.get("/api/smart-money/compare")
+    async def api_sm_compare(refresh: int = Query(0)) -> dict[str, Any]:
+        return await smart_money.refresh_compare_data(force=bool(refresh))
+
+    @app.get("/api/smart-money/exchange-trader")
+    async def api_sm_exchange_trader(venue: str = Query(...), trader_id: str = Query(...)) -> dict[str, Any]:
+        try:
+            return await smart_money.query_exchange_trader(venue, trader_id)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:

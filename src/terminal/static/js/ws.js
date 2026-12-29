@@ -1,6 +1,6 @@
 /* FlashTape V5 ES Module — WebSocket 实时流、rAF 合帧调度与紧凑盘口帧解包 */
 
-import { $, fmtPrice, fmtUsd, hooks, normalizeCoin, showAuthOverlay, state, toast, unpackBookPayload } from "./store.js?v=5.5";
+import { $, fmtPrice, fmtUsd, hooks, normalizeCoin, showAuthOverlay, state, toast, unpackBookPayload } from "./store.js?v=5.6";
 
 export function connectWS() {
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) return;
@@ -71,6 +71,8 @@ export function connectWS() {
         }
       } else if (msg.type === "poly_update") {
         if (msg.data) hooks.renderPolymarket(msg.data);
+      } else if (msg.type === "smart_money_alert") {
+        if (msg.data) hooks.onSmartMoneyAlert(msg.data);
       } else if (msg.type === "account_update") {
         if (msg.data.account) hooks.renderAccount(msg.data.account);
         hooks.refreshReview();
@@ -98,9 +100,11 @@ export function connectWS() {
           state.ema200 = sw.candles?.ema200 || [];
           state.structure = sw.candles?.structure || {};
           state.whaleTrades = sw.whale_trades || [];
+          state.smartMoneyOverlay = sw.smart_money_overlay || null;
           hooks.renderBasisPill(sw.basis);
           hooks.renderHeader();
           hooks.renderChartData(true);
+          hooks.renderCoinSpotlight(state.smartMoneyOverlay);
           hooks.renderOrderbook(unpackBookPayload(sw.orderbook), true);
           if (state.orderType === "LIMIT") $("limitPriceInput").value = state.marketDetail?.price || "";
         }

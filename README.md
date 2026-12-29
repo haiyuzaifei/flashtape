@@ -27,7 +27,13 @@
 - **事件工程与自进化**：事件聚类去重、板块联动未动龙二推荐（Sympathy Graph）、辟谣感知本地规则打分、SQLite WAL 后台单写者批写事件事后收益统计，以及可选 AI 深度研判（兼容 Gemini / OpenAI / DeepSeek / 通义千问等任意 OpenAI 兼容接口）与 Keenable 原文交叉核验。
 - **Polymarket 先验异动雷达**：追踪高流动性预测市场 5m/15m/1h 概率突变（Δpp），自动映射关联加密标的。
 
-### 4. 高性能低延迟后端内核
+### 4. 聪明钱雷达与跨所公开带单追踪 (`smart_money.py`, `js/smart_money.js`)
+- **Hyperliquid 全网主网盈利榜（低内存流式裁剪）**：后台流式解析主网全量排行榜，自动过滤高频做市/刷量号，仅常驻精选 Top 150（`< 100KB` 内存），支持按日/周/月/全周期及 PnL/ROI/净值排序。
+- **单地址 4 维深度透视**：一次性聚合目标地址的 **主网 + HIP-3 (`xyz`) 实时持仓**、**活跃限价挂单与 TP/SL 止损触发单**、**30d 成交胜率 / 盈亏因子 / 偏爱币种**，并支持一键切 K 线与一键跟多/跟空。
+- **自动 Top + 自选持久化监控池与全链路联动**：默认自动追踪 Top 5 方向性盈利大户，支持手动添加任意 42 位 `0x` 地址及备注（持久化至 `data/smart_money_watch.json`，权限 `0600`）。后台每 25s 差分检测新开仓、加减仓（≥35%）、反手与全平异动，实时推入右侧 **Live Tape**（带独立「不含聪明钱」与「聪明钱」过滤开关），并在当前币种 K 线画布叠加聪明钱成本线、强平线与触发防线（受工具栏 `聪明钱线` 开关控制）。
+- **原生免 Key 跨所带单直连 + 可选兼容聚合源**：内置原生免 Key Binance 合约带单（`portfolioId`）与 OKX 合约带单（`uniqueCode`）公开查询器；同时支持用户自行配置任意兼容 JSON 对手盘聚合源（支持 `FLASHTAPE_COMPARE_FEED_URL` 环境变量或 UI 输入，默认留空零第三方依赖）。
+
+### 5. 高性能低延迟后端内核
 - `ConnectionHub` 零队头阻塞（Zero-HOL）广播：每连接有界队列 + 单次 JSON 预序列化 + 紧凑 `book_tick` 载荷（单帧省流 63.8%）。
 - `AlphaSQLiteStore` 单写者异步批量提交线程：主事件循环微秒级入队，零磁盘阻塞。
 - `HyperliquidLiveStream` `FIRST_COMPLETED` 事件驱动 0ms 切币唤醒 + `AllMidsPriceRing` O(log N) 查价 + `MarketAdapter` Single-Flight 并发去重。
@@ -51,6 +57,7 @@
 │       ├── news_engine.py           # 加密 + 美股宏观/财报多源快讯与 AI 研判引擎
 │       ├── alpha_store.py           # SQLite WAL 异步批写、事件聚类与板块联动图谱
 │       ├── polymarket_radar.py      # Polymarket 预测市场异动雷达
+│       ├── smart_money.py           # HL 盈利榜、4维地址透视、自动/自选监控池与跨所带单追踪
 │       ├── keenable_enricher.py     # 可选外部原文交叉核验器
 │       └── static/                  # 零构建原生 ES Modules 前端 (index.html, styles.css, js/*.js)
 └── tests/                           # Pytest 自动化测试与金融不变量 / 性能 / AST 护栏门禁

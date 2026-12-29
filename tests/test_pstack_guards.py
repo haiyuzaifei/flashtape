@@ -342,10 +342,10 @@ def test_guard_ast_architecture_boundaries() -> None:
     """
     assert not (ROOT / "run_standalone.py").exists()
     assert not (ROOT / "src" / "strategy").exists()
-    for mod in ("store.js", "ws.js", "chart.js", "tape.js", "order.js", "layout.js", "main.js"):
+    for mod in ("store.js", "ws.js", "chart.js", "tape.js", "order.js", "layout.js", "smart_money.js", "main.js"):
         assert (ROOT / "src" / "terminal" / "static" / "js" / mod).exists()
 
-    for rel in ("src/terminal/app.py", "src/terminal/news_engine.py"):
+    for rel in ("src/terminal/app.py", "src/terminal/news_engine.py", "src/terminal/smart_money.py"):
         tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.AsyncWith):
@@ -354,3 +354,8 @@ def test_guard_ast_architecture_boundaries() -> None:
                         fn = item.context_expr.func
                         if isinstance(fn, ast.Attribute) and fn.attr == "AsyncClient":
                             pytest.fail(f"{rel}:{node.lineno} created throwaway httpx.AsyncClient() inside async with!")
+            if rel == "src/terminal/smart_money.py" and isinstance(node, (ast.Import, ast.ImportFrom)):
+                mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                for m in mods:
+                    if m.split(".")[0] in {"pandas", "numpy", "requests"}:
+                        pytest.fail(f"{rel}:{node.lineno} imported forbidden heavy dependency: {m}")

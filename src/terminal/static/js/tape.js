@@ -9,12 +9,13 @@ import {
   fmtShortAmt,
   hooks,
   isPolyNewsItem,
+  isSmartMoneyNewsItem,
   makeClientOid,
   safeUrl,
   state,
   toast,
   withPendingBtn,
-} from "./store.js?v=5.5";
+} from "./store.js?v=5.6";
 
 function resolveVenueForTicker(coin) {
   const sym = String(coin || "").toUpperCase().replace(/^XYZ:/, "");
@@ -113,7 +114,7 @@ export function ensureNewsFeedDelegation() {
 function buildNewsCardHtml(n, isRiskMode, qAmts) {
   const sentCls = n.sentiment === "BULLISH" ? "bull" : n.sentiment === "BEARISH" ? "bear" : "neu";
   const sentTxt = n.sentiment === "BULLISH" ? "利多" : n.sentiment === "BEARISH" ? "利空" : "中性";
-  const srcCls = n.source_group === "cn_flash" ? "cn" : n.source_group === "twitter" ? "tw" : n.source_group === "poly" ? "poly" : n.source_group === "macro" ? "macro" : "";
+  const srcCls = n.source_group === "cn_flash" ? "cn" : n.source_group === "twitter" ? "tw" : n.source_group === "poly" ? "poly" : n.source_group === "macro" ? "macro" : n.source_group === "smart_money" ? "sm" : "";
   const polyCardCls = n.source_group === "poly" ? "poly-card" : "";
   const cardHi = n.score >= 82 ? "high-impact" : "";
   const coins = Array.isArray(n.coins) ? n.coins.slice(0, 2) : [];
@@ -221,6 +222,7 @@ export function renderNewsFeed(forceFull = false) {
     if (state.minScore > 0 && Number(n.score || 0) < state.minScore) return false;
     if (state.sourceGroup !== "all" && n.source_group !== state.sourceGroup) return false;
     if (state.excludePoly && state.sourceGroup !== "poly" && isPolyNewsItem(n)) return false;
+    if (state.excludeSmartMoney && state.sourceGroup !== "smart_money" && isSmartMoneyNewsItem(n)) return false;
     if (state.lockCoin && !(Array.isArray(n.coins) && n.coins.includes(state.coin))) return false;
     if (q) {
       const hay = `${n.title} ${n.body} ${n.source} ${(n.coins || []).join(" ")} ${n.tag}`.toLowerCase();
